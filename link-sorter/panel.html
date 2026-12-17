@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>링크 정리함</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path fill="currentColor" d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4.1c.4 0 .8.16 1.06.44L10.2 6h6.3A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></symbol>
+  <symbol id="i-open" viewBox="0 0 20 20"><path fill="currentColor" opacity=".55" d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4.1c.4 0 .8.16 1.06.44L10.2 6h5.3A1.5 1.5 0 0 1 17 7.5V9H5.2L2 14z"/><path fill="currentColor" d="M5.3 9.2h13c.6 0 .95.6.7 1.1l-2.3 5a1.2 1.2 0 0 1-1.1.7H3.2c-.6 0-.97-.6-.7-1.1l2-5a1.2 1.2 0 0 1 .8-.7z"/></symbol>
+  <symbol id="i-tray" viewBox="0 0 20 20"><path class="stroke" d="M3 11.5 5 4.5h10l2 7v4H3zM3 11.5h4l1 2h4l1-2h4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 20 20"><path class="stroke" d="m8 5.5 4.5 4.5L8 14.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 20 20"><path class="stroke" d="M13 13l4 4M14.5 9a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><g fill="currentColor"><circle cx="10" cy="4.5" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="10" cy="15.5" r="1.5"/></g></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path class="stroke" d="M2.5 14.5v-9a1 1 0 0 1 1-1h4L9 6.3h7.5a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM10 8.5v4.6M7.7 10.8h4.6"/></symbol>
+  <symbol id="i-move" viewBox="0 0 20 20"><path class="stroke" d="M2.5 14.5v-9a1 1 0 0 1 1-1h4L9 6.3h7.5a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM7 10.8h5.5M10.6 8.7l2.1 2.1-2.1 2.1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 20 20"><path class="stroke" d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10M8.5 9v4.2M11.5 9v4.2"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 20 20"><path class="stroke" d="m4 16 .7-3.2L13 4.5 15.5 7l-8.3 8.3zM11.4 6.1l2.5 2.5"/></symbol>
+</svg>
+
+<header>
+  <section id="page" aria-label="지금 보는 페이지">
+    <img id="pageIcon" alt="" hidden>
+    <div class="text"><span id="pageTitle" class="title"></span><span id="pageMeta" class="meta" role="status"></span></div>
+    <button id="save" class="primary">저장</button>
+  </section>
+  <div id="tools">
+    <div id="searchBox"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="링크 찾기" aria-label="링크 찾기"></div>
+    <button id="addFolder" class="iconButton" title="새 폴더" aria-label="새 폴더"><svg class="icon"><use href="#i-plus"/></svg></button>
+    <button id="more" class="iconButton" popovertarget="menu" title="메뉴" aria-label="메뉴"><svg class="icon"><use href="#i-more"/></svg></button>
+  </div>
+</header>
+
+<div id="menu" popover>
+  <button id="toggleAll"></button>
+  <button id="openSettings">설정</button>
+</div>
+
+<main id="list"></main>
+
+<footer id="ai" hidden><span id="aiText"></span><button id="aiReady" hidden>AI 내려받기</button><button id="hintOn" hidden>켜기</button><button id="hintOff" hidden>닫기</button></footer>
+<div id="toast" role="status" hidden><span id="toastText"></span><button id="toastAction" hidden></button></div>
+
+<dialog id="moveDialog" aria-labelledby="moveTitle">
+  <h2 id="moveTitle">어느 폴더로 옮길까요?</h2>
+  <p id="moveItem"></p>
+  <div id="moveList"></div>
+  <form id="moveNew"><input id="moveName" placeholder="새 폴더 이름" aria-label="새 폴더 이름" required maxlength="60"><button>만들어 옮기기</button></form>
+  <div class="row end"><button id="moveClose">닫기</button></div>
+</dialog>
+
+<dialog id="folderDialog" aria-labelledby="folderTitle">
+  <form id="folderForm">
+    <h2 id="folderTitle"></h2>
+    <label>이름 <input id="folderName" required maxlength="60"></label>
+    <label>어떤 링크를 넣을까요?
+      <textarea id="folderDesc" rows="2" maxlength="200" placeholder="예: 물건 추천, 구매 후기, 가격 비교"></textarea>
+      <small>AI가 폴더를 고를 때 참고합니다. 비워도 됩니다.</small></label>
+    <p id="folderError" class="error" role="alert"></p>
+    <div class="row"><button type="button" id="folderDelete" class="danger">폴더 삭제</button><span class="space"></span><button type="button" id="folderClose">취소</button><button class="primary">저장</button></div>
+    <small id="folderDeleteNote">폴더를 지워도 안에 있던 링크는 미분류에 남습니다.</small>
+  </form>
+</dialog>
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <div class="settingsHead"><h2 id="settingsTitle">설정</h2><button id="settingsClose">닫기</button></div>
+  <form id="settingsForm">
+    <fieldset><legend>테마</legend><div class="segments">
+      <label><input type="radio" name="theme" value="system">시스템</label>
+      <label><input type="radio" name="theme" value="light">밝게</label>
+      <label><input type="radio" name="theme" value="dark">어둡게</label>
+    </div></fieldset>
+    <fieldset><legend>링크 열기</legend><div class="segments">
+      <label><input type="radio" name="openIn" value="new">새 탭</label>
+      <label><input type="radio" name="openIn" value="current">지금 탭</label>
+    </div></fieldset>
+    <label class="setting"><span>폴더 정렬</span>
+      <select name="sort"><option value="name">이름순</option><option value="recent">최근 저장순</option><option value="count">링크 많은 순</option></select></label>
+    <label class="setting"><span>페이지 내용도 읽어 분류<small>제목만으로 알기 어려운 글에 도움이 됩니다. 모든 웹사이트 접근 권한이 필요합니다.</small></span>
+      <input type="checkbox" role="switch" name="readPage"></label>
+    <label id="privateRow" class="block">내용을 읽지 않을 사이트<small>한 줄에 하나씩 적습니다. 이곳은 제목과 사이트 이름만 봅니다.</small>
+      <textarea name="privateHosts" rows="4" spellcheck="false"></textarea></label>
+    <label class="setting"><span>새 폴더 자동 생성<small>끄면 맞는 폴더가 없는 링크를 미분류에 둡니다.</small></span>
+      <input type="checkbox" role="switch" name="autoCreate"></label>
+  </form>
+  <div class="setting"><span>Gemini로 더 정확하게<small id="geminiState"></small></span><button id="geminiButton"></button></div>
+  <div class="setting"><span>패널 위치<small id="side">Chrome 설정의 "측면 패널 위치"에서 바꿉니다.</small></span><button id="openSide">Chrome 설정 열기</button></div>
+  <h3>데이터</h3>
+  <div class="stack">
+    <button id="import">Chrome 북마크 가져오기</button>
+    <button id="export">파일로 내보내기</button>
+    <button id="wipe" class="danger">전체 삭제</button>
+  </div>
+</dialog>
+
+<dialog id="geminiDialog" aria-labelledby="geminiTitle">
+  <form id="geminiForm">
+    <h2 id="geminiTitle">Gemini 연결</h2>
+    <p>저장하는 링크를 Google의 Gemini API로 보내 분류합니다. 요금과 사용 한도는 내 API 키에 적용됩니다.</p>
+    <ul class="facts">
+      <li><b>보내는 것:</b> 제목, 사이트 이름, 폴더 이름과 설명, 예전에 직접 옮긴 링크의 제목. 페이지 내용 읽기를 켰다면 글 앞부분도 보냅니다.</li>
+      <li><b>무료 등급 키:</b> Google이 보낸 내용을 제품 개선에 쓰고, 사람이 검토할 수도 있습니다. 회사 문서나 개인정보가 있는 페이지는 저장하지 마세요.</li>
+      <li><b>이용 조건:</b> 만 18세 이상이어야 합니다. 유럽경제지역, 영국, 스위스에서는 유료 등급 키가 필요합니다.</li>
+    </ul>
+    <p><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio에서 키 만들기</a> · <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noopener">이용 약관</a></p>
+    <label>API 키 <input id="geminiKey" type="password" autocomplete="off" spellcheck="false" required>
+      <small>이 PC의 Chrome에만 저장합니다.</small></label>
+    <p id="geminiError" class="error" role="alert"></p>
+    <div class="row end"><button type="button" id="geminiClose">취소</button><button id="geminiSave" class="primary">동의하고 연결</button></div>
+  </form>
+</dialog>
+
+<dialog id="wipeDialog" aria-labelledby="wipeTitle">
+  <h2 id="wipeTitle">모두 삭제할까요?</h2>
+  <p id="wipeText"></p>
+  <div class="row end"><button id="wipeClose" autofocus>취소</button><button id="wipeConfirm" class="danger">모두 삭제</button></div>
+</dialog>
+<script type="module" src="panel.js"></script>
+</body>
+</html>

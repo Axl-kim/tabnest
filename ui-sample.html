@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>링크 정리함 UI 샘플</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #1b1e1d);
+  --raised: light-dark(#f2f6f4, #262a28);
+  --text: light-dark(#18201d, #e8ebe9);
+  --muted: light-dark(#5a6560, #a3ada8);
+  --line: light-dark(#dde4e0, #383e3b);
+  --hover: light-dark(#e8efeb, #303634);
+  --accent: light-dark(#1f6f5c, #6fcbb1);
+  --on-accent: light-dark(#ffffff, #0f241e);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+button, input, textarea { font: inherit; color: inherit; }
+button { min-height: 32px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: pointer; }
+button:hover { background: var(--hover); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.primary:hover { background: var(--accent); filter: brightness(1.08); }
+svg { display: block; flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.fill { fill: currentColor; stroke: none; }
+.title, .meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { font-size: 12px; color: var(--muted); }
+
+#bar { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 12px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+#bar span { flex: 1; }
+#stage { flex: 1; min-height: 0; display: flex; }
+#stage.left { flex-direction: row-reverse; }
+
+/* 가짜 웹 페이지 */
+#web { flex: 1; min-width: 0; overflow-y: auto; padding: 48px 40px; }
+#web article { max-width: 620px; margin: 0 auto; font-size: 16px; line-height: 1.75; }
+#web h1 { margin: 0 0 4px; font-size: 28px; line-height: 1.35; text-wrap: balance; }
+#web h2 { margin: 32px 0 4px; font-size: 19px; }
+#web p { margin: 0 0 12px; }
+#web .by { margin-bottom: 28px; color: var(--muted); font-size: 14px; }
+#web mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; }
+#picker { position: fixed; z-index: 5; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); box-shadow: 0 6px 20px #0003; }
+#picker button { border: 0; font-size: 13px; }
+
+/* 사이드바 */
+#side { flex: none; width: 420px; min-width: 0; display: flex; border-left: 1px solid var(--line); }
+.left #side { flex-direction: row-reverse; border: 0; border-right: 1px solid var(--line); }
+#views { flex: 1; min-width: 0; display: flex; }
+.view { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+nav { flex: none; width: 60px; display: flex; flex-direction: column; gap: 4px; padding: 10px 6px; background: var(--raised); }
+nav button { display: grid; justify-items: center; gap: 2px; padding: 7px 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 11px; }
+nav button[aria-selected="true"] { background: var(--bg); color: var(--accent); font-weight: 600; }
+nav .gap { flex: 1; }
+
+.page { flex: none; display: flex; align-items: center; gap: 10px; margin: 12px 12px 0; padding: 8px 8px 8px 12px; border-radius: 12px; background: var(--raised); }
+.page div { flex: 1; min-width: 0; }
+.page .title { font-weight: 600; }
+.page button { flex: none; }
+
+/* AI */
+#intro { padding-top: 20px; }
+#intro h2, .view h2 { margin: 0 0 4px; font-size: 18px; }
+#intro p { margin: 0 0 16px; color: var(--muted); }
+.task { display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px; padding: 12px; border-radius: 12px; text-align: left; }
+.task svg { color: var(--accent); }
+.task small { display: block; color: var(--muted); }
+.msg { margin-bottom: 16px; white-space: pre-wrap; }
+.msg.me { width: fit-content; max-width: 85%; margin-left: auto; padding: 8px 12px; border-radius: 14px 14px 4px 14px; background: var(--accent); color: var(--on-accent); }
+.msg blockquote { margin: 0 0 4px; padding-left: 8px; border-left: 2px solid currentColor; font-size: 13px; opacity: .85; }
+.msg .tools { display: flex; gap: 4px; margin: 6px 0 0 -8px; }
+.msg .tools button { border: 0; font-size: 12px; color: var(--muted); min-height: 28px; padding: 2px 8px; }
+.typing::after { content: ""; display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+#quick { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+#quick button, .chips button { font-size: 13px; border-radius: 16px; min-height: 30px; padding: 3px 12px; }
+#ask { flex: none; margin: 0 12px; padding: 8px 8px 8px 12px; display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line); border-radius: 14px; }
+#ask:focus-within { border-color: var(--accent); }
+#question { flex: 1; min-width: 0; max-height: 120px; padding: 5px 0; border: 0; outline: 0; background: transparent; resize: none; field-sizing: content; }
+#send { flex: none; display: grid; place-items: center; width: 32px; padding: 0; }
+.foot { flex: none; margin: 6px 12px 10px; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* 폴더 */
+details { margin-bottom: 2px; }
+summary { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 8px; border-radius: 8px; cursor: pointer; list-style: none; font-weight: 600; }
+summary::-webkit-details-marker { display: none; }
+summary:hover, .link:hover { background: var(--hover); }
+summary .fill { color: light-dark(oklch(.62 .13 var(--hue)), oklch(.76 .11 var(--hue))); }
+summary .arrow { width: 14px; color: var(--muted); }
+details[open] .arrow { rotate: 90deg; }
+summary span { flex: 1; }
+summary small { color: var(--muted); font-weight: 400; }
+.link { display: block; padding: 5px 8px 5px 12px; border-radius: 8px; }
+details .link { margin-left: 22px; }
+.link.fresh { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* 찾기, 설정 */
+#findForm { display: flex; gap: 6px; margin: 12px 0 8px; }
+#findInput { flex: 1; min-width: 0; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.chips button { text-align: left; }
+.note { color: var(--muted); }
+fieldset { margin: 16px 0; padding: 0; border: 0; }
+legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
+.radios { display: flex; gap: 16px; }
+label { cursor: pointer; }
+input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
+@media (max-width: 800px) { #web, #move { display: none; } #side, .left #side { width: 100%; border: 0; } }
+@media (prefers-reduced-motion: reduce) { .typing::after { animation: none; } }
+</style>
+</head>
+<body>
+<div id="bar"><span>UI 샘플입니다. AI 답변은 미리 써 둔 예시이고, 실제 AI는 연결되어 있지 않습니다.</span><button id="move">사이드바 왼쪽으로</button></div>
+<div id="stage">
+  <main id="web"><article id="article">
+    <h1>속초 물회 맛집 3곳, 직접 먹고 비교했습니다</h1>
+    <p class="by">blog.example.com · 예시로 지어낸 글입니다</p>
+    <p>1박 2일 동안 물회만 세 번 먹었습니다. 가격, 양, 주차까지 같은 기준으로 비교했으니 동선에 맞춰 골라 보세요.</p>
+    <h2>1. 바다식당</h2>
+    <p>가장 무난한 곳입니다. 물회 1인분이 18,000원이고 소면이 함께 나옵니다. 국물이 새콤한 편이라 처음 먹는 사람도 부담이 없습니다. 전용 주차장이 있습니다.</p>
+    <h2>2. 항구횟집</h2>
+    <p>회의 양이 가장 많습니다. 1인분 23,000원으로 비싸지만 전복과 해삼이 들어갑니다. 주말 점심에는 40분 넘게 기다렸고, 예약은 받지 않습니다.</p>
+    <h2>3. 골목물회</h2>
+    <p>1인분 15,000원으로 가장 저렴합니다. 매운맛이 강하고 자리가 여섯 개뿐입니다. 주차장이 없어 근처 공영주차장을 써야 합니다.</p>
+    <h2>정리</h2>
+    <p>아이와 함께라면 바다식당, 푸짐하게 먹고 싶다면 항구횟집, 혼자 가볍게 먹는다면 골목물회를 추천합니다.</p>
+  </article></main>
+
+  <aside id="side" aria-label="사이드바">
+    <div id="views">
+      <section class="view" id="v-ai" role="tabpanel" aria-label="AI">
+        <div class="page"><div><span class="title">속초 물회 맛집 3곳, 직접 먹고 비교했습니다</span><span class="meta saveState">blog.example.com</span></div><button class="save primary">저장</button></div>
+        <div class="scroll" id="chat" aria-live="polite">
+          <div id="intro">
+            <h2>이 페이지로 무엇을 할까요?</h2>
+            <p>아래에서 고르거나 직접 물어보세요.</p>
+            <button class="task" data-ask="이 페이지를 요약해 줘"><svg><use href="#i-lines"/></svg><span>요약하기<small>핵심만 짧게 정리합니다</small></span></button>
+            <button class="task" data-ask="세 곳을 비교해 줘"><svg><use href="#i-compare"/></svg><span>비교하기<small>가격과 장단점을 나란히 봅니다</small></span></button>
+            <button class="task" data-ask="주차되는 곳은 어디야?"><svg><use href="#i-chat"/></svg><span>주차되는 곳은 어디야?<small>본문에서 답을 찾습니다</small></span></button>
+          </div>
+        </div>
+        <div id="quick" hidden><button data-ask="이 페이지를 요약해 줘">요약</button><button data-ask="세 곳을 비교해 줘">비교</button><button id="reset">새 대화</button></div>
+        <form id="ask"><textarea id="question" rows="1" placeholder="이 페이지에 대해 물어보세요" aria-label="질문"></textarea><button id="send" class="primary" aria-label="보내기" title="보내기"><svg><use href="#i-up"/></svg></button></form>
+        <p class="foot">Gemini Nano · 내용이 PC 밖으로 나가지 않습니다</p>
+      </section>
+
+      <section class="view" id="v-folder" role="tabpanel" aria-label="폴더" hidden>
+        <div class="page"><div><span class="title">속초 물회 맛집 3곳, 직접 먹고 비교했습니다</span><span class="meta saveState">blog.example.com</span></div><button class="save primary">저장</button></div>
+        <div class="scroll" id="folders"></div>
+      </section>
+
+      <section class="view" id="v-find" role="tabpanel" aria-label="찾기" hidden>
+        <div class="scroll">
+          <h2>기억나는 대로 찾아보세요</h2>
+          <form id="findForm"><input id="findInput" placeholder="예: 겨울에 덮을 이불" aria-label="찾을 링크"><button class="primary">찾기</button></form>
+          <div class="chips"><button>속초에서 회 먹을 곳</button><button>겨울에 덮을 이불</button><button>제주 가는 비행기</button></div>
+          <div id="found" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <section class="view" id="v-set" role="tabpanel" aria-label="설정" hidden>
+        <div class="scroll">
+          <h2>설정</h2>
+          <fieldset id="theme"><legend>테마</legend><div class="radios"><label><input type="radio" name="t" value="" checked> 시스템</label><label><input type="radio" name="t" value="light"> 밝게</label><label><input type="radio" name="t" value="dark"> 어둡게</label></div></fieldset>
+          <label><input type="checkbox" id="pickOn" checked> 글을 선택하면 작은 메뉴 띄우기</label>
+          <p class="note">실제 확장에서는 이 기능을 켤 때만 모든 웹사이트 권한을 요청합니다.</p>
+        </div>
+      </section>
+    </div>
+    <nav role="tablist" aria-label="사이드바 메뉴" aria-orientation="vertical">
+      <button role="tab" data-tab="ai"><svg><use href="#i-chat"/></svg>AI</button>
+      <button role="tab" data-tab="folder"><svg><use href="#i-folder"/></svg>폴더</button>
+      <button role="tab" data-tab="find"><svg><use href="#i-find"/></svg>찾기</button>
+      <span class="gap"></span>
+      <button role="tab" data-tab="set"><svg><use href="#i-set"/></svg>설정</button>
+    </nav>
+  </aside>
+</div>
+<div id="picker" role="toolbar" aria-label="선택한 글" hidden><button data-do="쉽게 설명해 줘">쉽게 설명</button><button data-do="영어로 번역해 줘">번역</button><button data-do="">질문하기</button></div>
+
+<svg hidden>
+  <symbol id="i-chat" viewBox="0 0 20 20"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3h-1A1.5 1.5 0 0 1 3 12.5zM7 8h6M7 10.7h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2.5 14.5v-9a1 1 0 0 1 1-1h4L9 6.3h7.5a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-find" viewBox="0 0 20 20"><path d="M13 13l4 4M14.5 9a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/></symbol>
+  <symbol id="i-set" viewBox="0 0 20 20"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></symbol>
+  <symbol id="i-lines" viewBox="0 0 20 20"><path d="M4 5h12M4 10h12M4 15h7"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 20 20"><path d="M4 16V9M10 16V4M16 16v-5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 20 20"><path d="m7 5 5 5-5 5"/></symbol>
+</svg>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const icon = (id, cls = "") => { const t = document.createElement("template"); t.innerHTML = `<svg class="${cls}"><use href="#i-${id}"/></svg>`; return t.content.firstChild; };
+
+// 예시 데이터. tags는 실제로는 AI가 판단할 관련어를 흉내 낸 것이다.
+const PAGE = { title: "속초 물회 맛집 3곳, 직접 먹고 비교했습니다", host: "blog.example.com", tags: "속초 회 물회 식당 먹을" };
+const FOLDERS = [
+  { name: "맛집", hue: 40, links: [{ title: "속초 현지인 횟집 모음", host: "food.example.com", tags: "속초 회 횟집 식당 먹을" }, { title: "을지로 노포 골목 정리", host: "seoul.example.com", tags: "을지로 식당 먹을 노포" }] },
+  { name: "쇼핑", hue: 10, links: [{ title: "구스와 극세사 침구 비교", host: "home.example.com", tags: "겨울 이불 덮을 침구" }, { title: "무선 청소기 가격 비교", host: "price.example.com", tags: "청소기 가전" }] },
+  { name: "여행", hue: 90, links: [{ title: "제주 항공권 싸게 사는 법", host: "trip.example.com", tags: "제주 비행기 항공권 여행" }, { title: "강릉 1박 2일 코스", host: "trip.example.com", tags: "강릉 여행 숙소" }] },
+];
+const ANSWERS = [
+  [/요약/, "속초 물회집 3곳을 가격, 양, 주차로 비교한 글입니다.\n\n• 바다식당: 18,000원, 무난한 맛, 주차 가능\n• 항구횟집: 23,000원, 양이 가장 많음, 주말 대기 40분 이상\n• 골목물회: 15,000원, 가장 저렴하고 매움, 자리 6개\n\n아이와 함께라면 바다식당을 추천합니다."],
+  [/비교|가격|얼마/, "가격은 골목물회, 바다식당, 항구횟집 순으로 저렴합니다.\n\n바다식당 18,000원\n좋은 점: 새콤하고 무난함, 전용 주차장\n\n항구횟집 23,000원\n좋은 점: 전복과 해삼까지 푸짐함\n아쉬운 점: 예약 불가, 긴 대기\n\n골목물회 15,000원\n좋은 점: 가장 저렴함\n아쉬운 점: 자리 6개, 주차장 없음"],
+  [/주차/, "전용 주차장이 있는 곳은 바다식당입니다.\n\n골목물회는 주차장이 없어 근처 공영주차장을 써야 합니다. 항구횟집의 주차 정보는 글에 없습니다."],
+  [/예약|대기|기다/, "항구횟집은 예약을 받지 않고, 글쓴이는 주말 점심에 40분 넘게 기다렸습니다. 다른 두 곳의 예약 정보는 글에 없습니다."],
+  [/번역/, "선택한 글의 번역이 여기에 나옵니다. (샘플이라 실제로 번역하지는 않습니다.)"],
+  [/설명/, "선택한 글을 쉽게 풀어 쓴 설명이 여기에 나옵니다. (샘플이라 실제로 설명하지는 않습니다.)"],
+];
+const FALLBACK = "샘플에는 이 질문의 답이 준비되어 있지 않습니다. 요약, 가격, 주차, 예약에 대해 물어보세요.";
+
+function show(tab) {
+  for (const b of $$("[data-tab]")) { const on = b.dataset.tab === tab; b.ariaSelected = String(on); b.tabIndex = on ? 0 : -1; }
+  for (const v of $$(".view")) v.hidden = v.id !== `v-${tab}`;
+}
+$("nav").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) show(b.dataset.tab); };
+$("nav").onkeydown = (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const tabs = $$("[data-tab]");
+  const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+  show(next.dataset.tab); next.focus();
+};
+
+// 대화
+let timer = null;
+let quote = "";
+function busy(on) {
+  $("#send").replaceChildren(icon(on ? "stop" : "up"));
+  $("#send").ariaLabel = $("#send").title = on ? "멈추기" : "보내기";
+}
+function stop() {
+  clearInterval(timer); timer = null; busy(false);
+  $(".typing")?.classList.remove("typing");
+}
+function ask(text) {
+  if (timer) stop();
+  show("ai");
+  $("#intro").hidden = true; $("#quick").hidden = false;
+  const mine = el("div", { className: "msg me" });
+  if (quote) mine.append(el("blockquote", { textContent: quote.length > 80 ? quote.slice(0, 80) + "…" : quote }));
+  mine.append(text);
+  setQuote("");
+  const body = el("div", { className: "typing" });
+  const reply = el("div", { className: "msg" }, body);
+  $("#chat").append(mine, reply);
+  const answer = ANSWERS.find(([re]) => re.test(text))?.[1] ?? FALLBACK;
+  let at = 0;
+  busy(true);
+  timer = setInterval(() => {
+    body.textContent = answer.slice(0, at += 2);
+    $("#chat").scrollTop = $("#chat").scrollHeight;
+    if (at < answer.length) return;
+    stop();
+    const copy = el("button", { textContent: "복사", onclick: async () => {
+      try { await navigator.clipboard.writeText(answer); copy.textContent = "복사했습니다"; } catch { copy.textContent = "복사하지 못했습니다"; }
+    } });
+    reply.append(el("div", { className: "tools" }, copy, el("button", { textContent: "다시 답하기", onclick: () => ask(text) })));
+    $("#chat").scrollTop = $("#chat").scrollHeight;
+  }, 24);
+}
+function setQuote(text) {
+  quote = text;
+  $("#question").placeholder = text ? "선택한 글에 대해 물어보세요" : "이 페이지에 대해 물어보세요";
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-ask]"); if (b) ask(b.dataset.ask); });
+$("#ask").onsubmit = (e) => {
+  e.preventDefault();
+  if (timer) return stop();
+  const text = $("#question").value.trim();
+  if (text) { $("#question").value = ""; ask(text); }
+};
+$("#question").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!timer) $("#ask").requestSubmit(); } };
+$("#reset").onclick = () => { stop(); setQuote(""); $$(".msg").forEach((m) => m.remove()); $("#intro").hidden = false; $("#quick").hidden = true; };
+
+// 폴더와 저장
+const linkRow = (l, extra = "") => el("div", { className: "link" + (l.fresh ? " fresh" : "") }, el("span", { className: "title", textContent: l.title }), el("span", { className: "meta", textContent: extra + l.host }));
+function drawFolders() {
+  $("#folders").replaceChildren(...FOLDERS.map((f) => {
+    const s = el("summary", {}, icon("arrow", "arrow"), icon("folder", "fill"), el("span", { textContent: f.name }), el("small", { textContent: f.links.length }));
+    s.style.setProperty("--hue", f.hue);
+    return el("details", { open: f.name === "맛집" }, s, ...f.links.map((l) => linkRow(l)));
+  }));
+}
+for (const b of $$(".save")) b.onclick = () => {
+  for (const x of $$(".save")) { x.disabled = true; x.textContent = "저장됨"; x.classList.remove("primary"); }
+  for (const m of $$(".saveState")) m.textContent = "폴더 고르는 중";
+  setTimeout(() => {
+    FOLDERS[0].links.unshift({ ...PAGE, fresh: true });
+    for (const m of $$(".saveState")) m.textContent = "맛집에 저장됨";
+    drawFolders();
+  }, 700);
+};
+
+// 찾기: 샘플에서는 관련어가 몇 개 겹치는지만 본다
+function find(text) {
+  $("#findInput").value = text;
+  const words = text.split(/\s+/).filter(Boolean);
+  const hits = FOLDERS.flatMap((f) => f.links.map((l) => ({ l, f, s: words.filter((w) => l.title.includes(w) || l.tags.split(" ").some((t) => w.startsWith(t))).length })))
+    .filter((h) => h.s).sort((a, b) => b.s - a.s);
+  const best = hits.filter((h) => h.s === hits[0].s);
+  $("#found").replaceChildren(el("p", { className: "note", textContent: best.length ? `${best.length}개를 찾았습니다.` : "비슷한 링크가 없습니다. 다른 말로 찾아보세요." }), ...best.map((h) => linkRow({ ...h.l, fresh: false }, `${h.f.name} · `)));
+}
+$("#findForm").onsubmit = (e) => { e.preventDefault(); const t = $("#findInput").value.trim(); if (t) find(t); };
+$(".chips").onclick = (e) => { if (e.target.matches("button")) find(e.target.textContent); };
+
+// 글 선택 메뉴
+let picked = "";
+document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) $("#picker").hidden = true; });
+$("#web").addEventListener("pointerup", () => setTimeout(() => {
+  const sel = getSelection();
+  picked = sel.toString().trim();
+  if (!picked || !$("#pickOn").checked) return;
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  $("#picker").hidden = false;
+  $("#picker").style.left = `${Math.max(8, Math.min(r.left, innerWidth - $("#picker").offsetWidth - 8))}px`;
+  $("#picker").style.top = `${Math.min(r.bottom + 8, innerHeight - 52)}px`;
+}));
+$("#web").addEventListener("scroll", () => { $("#picker").hidden = true; });
+$("#picker").onpointerdown = (e) => e.preventDefault(); // 누르는 동안 선택이 풀리지 않게 한다
+$("#picker").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  $("#picker").hidden = true;
+  setQuote(picked);
+  if (b.dataset.do) ask(b.dataset.do);
+  else { show("ai"); $("#question").focus(); }
+};
+
+$("#theme").onchange = (e) => { document.documentElement.dataset.theme = e.target.value; };
+$("#move").onclick = () => { $("#move").textContent = $("#stage").classList.toggle("left") ? "사이드바 오른쪽으로" : "사이드바 왼쪽으로"; };
+
+drawFolders();
+show("ai");
+</script>
+</body>
+</html>

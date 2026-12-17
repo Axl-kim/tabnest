@@ -1,0 +1,467 @@
+import { NANO_OPTIONS, aiState, hostOf, normalize } from "./lib/classify.js";
+import { PRESETS } from "./lib/presets.js";
+import { checkKey } from "./lib/gemini.js";
+import { PAGE_ACCESS, readExcerpt } from "./lib/page.js";
+import * as store from "./lib/store.js";
+
+const $ = (id) => document.getElementById(id);
+const SEARCH_LIMIT = 200;
+const UNSORTED = "unsorted";
+const open = new Set(JSON.parse(localStorage.getItem("open") ?? `["${UNSORTED}"]`)); // 펼친 폴더
+let data = { folders: [], items: [] };
+let settings = await store.loadSettings();
+let moving = null;
+let editing = null;
+let toastTimer;
+let watching = null; // 방금 저장한 링크. 분류가 끝나면 결과를 알려준다.
+let fresh = null; // 잠깐 강조할 링크
+let dragging = null;
+let page = null; // 지금 보는 탭
+let nanoState = "available"; // 확인하기 전에는 안내를 띄우지 않는다
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function toast(text, action, run) {
+  clearTimeout(toastTimer);
+  $("toastText").textContent = text;
+  $("toastAction").hidden = !action;
+  $("toastAction").textContent = action ?? "";
+  $("toastAction").onclick = () => { $("toast").hidden = true; run?.(); };
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, action ? 8000 : 3500);
+}
+
+// 실패를 조용히 넘기지 않는다
+const guard = (fn) => async (...args) => {
+  try { return await fn(...args); } catch (e) { console.error(e); toast(e.message || "문제가 생겼습니다."); }
+};
+
+const folderName = (id) => data.folders.find((f) => f.id === id)?.name ?? "미분류";
+
+function favicon(url) {
+  const src = new URL(chrome.runtime.getURL("/_favicon/"));
+  src.searchParams.set("pageUrl", url);
+  src.searchParams.set("size", "32");
+  return src.href;
+}
+
+function icon(name, className = "") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", `icon ${className}`);
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function folderIcon(folder, opened = false) {
+  if (!folder) return icon("tray", "plain");
+  const svg = icon(opened ? "open" : "folder", "folderIcon");
+  svg.style.setProperty("--hue", folderHue(folder.name));
+  return svg;
+}
+
+// 이름이 같으면 언제나 같은 색이 나온다. 기본 주제는 서로 겹치지 않게 고르게 나눈다.
+function folderHue(name) {
+  const at = PRESETS.findIndex((p) => p.name === name);
+  const n = at >= 0 ? at : [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) >>> 0, 7);
+  return Math.round((n * 137.5 + 40) % 360);
+}
+
+function sortedFolders() {
+  const rank = new Map();
+  for (const i of data.items) {
+    const now = rank.get(i.folderId) ?? 0;
+    rank.set(i.folderId, settings.sort === "count" ? now + 1 : Math.max(now, i.createdAt));
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, "ko");
+  return [...data.folders].sort(settings.sort === "name" ? byName
+    : (a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0) || byName(a, b));
+}
+const image = (url) => el("img", { src: favicon(url), alt: "", loading: "lazy", draggable: false });
+
+function button(key, label, name, onclick) {
+  const node = el("button", { className: "iconButton", title: label, ariaLabel: label, onclick }, icon(name));
+  node.dataset.key = key;
+  return node;
+}
+
+function itemRow(item, showFolder) {
+  const meta = item.by === "pending" ? "폴더 고르는 중" : item.by === "ask" ? "어느 폴더가 맞나요?" : [showFolder && folderName(item.folderId), hostOf(item.url)].filter(Boolean).join(" · ");
+  const link = el("a", { href: item.url, target: "_blank", rel: "noopener", draggable: false, title: `${item.title}\n${item.url}` },
+    image(item.url),
+    el("span", { className: "text" }, el("span", { className: "title", textContent: item.title }), el("span", { className: "meta", textContent: meta })));
+  link.onclick = guard(async (e) => {
+    if (settings.openIn !== "current" || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    await chrome.tabs.update({ url: item.url });
+  });
+  link.dataset.key = `link:${item.id}`;
+  const move = button(`move:${item.id}`, `${item.title} 이동`, "move", () => openMove(item));
+  const remove = button(`remove:${item.id}`, `${item.title} 삭제`, "trash", guard(async () => {
+    const gone = await store.removeItem(item.id);
+    if (gone) toast("링크를 삭제했습니다.", "되돌리기", guard(() => store.restoreItem(gone)));
+  }));
+  const row = el("li", { draggable: true }, el("div", { className: "row-line" }, link, el("div", { className: "actions" }, move, remove)));
+  if (item.by === "ask") {
+    row.append(el("div", { className: "choices" }, ...item.choices.map((choice) => {
+      const pick = el("button", { onclick: guard(async () => {
+        const folder = await store.chooseFolder(item.id, choice);
+        if (folder) toast(`'${folder.name}' 폴더에 넣었습니다. 다음 분류에 참고합니다.`);
+      }) }, folderIcon(choice), choice.name);
+      pick.dataset.key = `pick:${item.id}:${choice.name}`;
+      return pick;
+    })));
+  }
+  row.dataset.item = item.id;
+  row.classList.toggle("pending", item.by === "pending" || item.by === "ask");
+  row.classList.toggle("fresh", item.id === fresh);
+  row.ondragstart = (e) => {
+    dragging = item;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/uri-list", item.url);
+    row.classList.add("dragging");
+  };
+  row.ondragend = () => { dragging = null; render(); };
+  return row;
+}
+
+function folderSection(key, folder, name, items, action) {
+  const opened = open.has(key);
+  const peek = el("span", { className: "peek", ariaHidden: "true" });
+  if (!opened) {
+    const perSite = new Map(items.map((i) => [hostOf(i.url), i.url])); // 같은 사이트 아이콘은 한 번만
+    peek.append(...[...perSite.values()].slice(0, 3).map(image));
+  }
+  const toggle = el("button", { className: "toggle", title: name, ariaExpanded: String(opened), onclick: () => setOpen([key], !opened) },
+    icon("chevron", "chevron"), folderIcon(folder, opened), el("span", { className: "name", textContent: name }), peek,
+    el("span", { className: "count", textContent: items.length, ariaLabel: `링크 ${items.length}개` }));
+  toggle.dataset.key = `folder:${key}`;
+  const line = el("div", { className: "row-line" }, toggle);
+  if (action) line.append(el("div", { className: "actions" }, action));
+  const section = el("section", { className: "folder", ariaLabel: name }, line);
+  // 펼친 폴더만 그려 링크가 많아도 느려지지 않게 한다
+  if (opened) section.append(el("ul", {}, ...(items.length ? items.map((i) => itemRow(i, false)) : [el("li", { className: "none", textContent: "비어 있습니다. 링크를 끌어다 놓으세요." })])));
+
+  const target = folder?.id ?? null;
+  const accepts = () => dragging && dragging.folderId !== target;
+  section.ondragover = (e) => { if (accepts()) { e.preventDefault(); section.classList.add("drop"); } };
+  section.ondragleave = (e) => { if (!section.contains(e.relatedTarget)) section.classList.remove("drop"); };
+  section.ondrop = guard(async (e) => {
+    if (!accepts()) return;
+    e.preventDefault();
+    await moveTo(dragging, target);
+  });
+  return section;
+}
+
+function setOpen(keys, value) {
+  for (const key of keys) value ? open.add(key) : open.delete(key);
+  localStorage.setItem("open", JSON.stringify([...open]));
+  render();
+}
+
+async function moveTo(item, folderId) {
+  const name = folderName(folderId);
+  await store.moveItem(item.id, folderId);
+  toast(`'${name}' 폴더로 옮겼습니다.`);
+}
+
+function render() {
+  if (dragging) return; // 끄는 중에 다시 그리면 끌기가 끊긴다. 놓을 때 그린다.
+  const key = document.activeElement?.dataset?.key;
+  $("list").replaceChildren(...listContent());
+  if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  renderPage();
+}
+
+function listContent() {
+  const query = normalize($("search").value);
+  const newest = [...data.items].sort((a, b) => b.createdAt - a.createdAt);
+  if (!data.items.length && !data.folders.length) {
+    return [el("div", { className: "empty" },
+      el("h2", { textContent: "저장하면 폴더로 정리됩니다" }),
+      el("p", { textContent: "보고 있는 페이지를 위에서 저장해 보세요. 쓰던 북마크를 가져와 시작해도 됩니다." }),
+      el("button", { textContent: "Chrome 북마크 가져오기", onclick: () => $("import").click() }))];
+  }
+  if (query) {
+    const found = newest.filter((i) => normalize(`${i.title} ${i.url} ${folderName(i.folderId)}`).includes(query));
+    const note = !found.length ? "찾는 링크가 없습니다."
+      : found.length > SEARCH_LIMIT ? `${found.length}개 중 ${SEARCH_LIMIT}개만 보여줍니다.` : `${found.length}개를 찾았습니다.`;
+    return [el("p", { className: "note", textContent: note }), el("ul", {}, ...found.slice(0, SEARCH_LIMIT).map((i) => itemRow(i, true)))];
+  }
+  const groups = Map.groupBy(newest, (i) => i.folderId ?? UNSORTED);
+  const sections = [];
+  const loose = groups.get(UNSORTED) ?? [];
+  if (loose.length) {
+    const pending = loose.filter((i) => i.by === "pending").length;
+    const retry = pending ? null : el("button", { className: "textButton", textContent: "다시 분류", onclick: guard(async () => {
+      await store.retryUnsorted();
+      await classifyAll();
+    }) });
+    sections.push(folderSection(UNSORTED, null, pending ? `분류 중 (${pending}개 남음)` : "미분류", loose, retry));
+  }
+  for (const f of sortedFolders()) {
+    sections.push(folderSection(f.id, f, f.name, groups.get(f.id) ?? [], button(`edit:${f.id}`, `${f.name} 폴더 편집`, "edit", () => openFolder(f))));
+  }
+  return sections;
+}
+
+const savedPage = () => page && store.canSave(page.url) ? data.items.find((i) => i.url === store.cleanUrl(page.url)) : null;
+
+function renderPage() {
+  const able = store.canSave(page?.url);
+  const saved = savedPage();
+  $("pageIcon").hidden = !able;
+  if (able && $("pageIcon").dataset.url !== page.url) {
+    $("pageIcon").dataset.url = page.url;
+    $("pageIcon").src = favicon(page.url);
+  }
+  $("pageTitle").textContent = able ? page.title || page.url : "저장할 수 없는 페이지";
+  const meta = !able ? "웹 페이지를 열면 저장할 수 있습니다."
+    : !saved ? hostOf(page.url)
+    : saved.by === "pending" ? "저장됨 · 폴더 고르는 중"
+    : saved.by === "ask" ? "저장됨 · 아래에서 폴더를 골라 주세요"
+    : `${folderName(saved.folderId)}에 저장됨`;
+  if ($("pageMeta").textContent !== meta) $("pageMeta").textContent = meta;
+  $("save").disabled = !able || saved?.by === "pending";
+  $("save").textContent = saved && saved.by !== "pending" ? "옮기기" : "저장";
+  $("save").classList.toggle("primary", !saved);
+}
+
+async function refreshPage() {
+  [page] = await chrome.tabs.query({ active: true, currentWindow: true });
+  renderPage();
+}
+
+// 분류가 끝난 링크의 폴더를 펼쳐 어디로 갔는지 보여준다
+function announce() {
+  const item = watching && data.items.find((i) => i.id === watching);
+  if (!item || item.by === "pending") return;
+  watching = null;
+  fresh = item.id;
+  setOpen([item.folderId ?? UNSORTED], true);
+  document.querySelector(`[data-item="${item.id}"]`)?.scrollIntoView({ block: "nearest" });
+  setTimeout(() => { fresh = null; }, 2400);
+  if (item.by === "ask") return toast("폴더가 애매합니다. 맞는 쪽을 골라 주세요.");
+  toast(item.folderId ? `'${folderName(item.folderId)}' 폴더에 넣었습니다.` : "맞는 폴더를 찾지 못해 미분류에 두었습니다.", item.folderId ? "바꾸기" : "폴더 고르기", () => openMove(item));
+}
+
+async function refresh() {
+  [data, settings] = await Promise.all([store.load(), store.loadSettings()]);
+  applySettings();
+  render();
+  announce();
+  await refreshAI();
+}
+
+const classifyAll = guard(() => store.processPending());
+
+$("save").onclick = guard(async () => {
+  await refreshPage();
+  const saved = savedPage();
+  if (saved) return openMove(saved);
+  const { item } = await store.savePage(page ?? {}, await readExcerpt(page, settings));
+  watching = item.id;
+  await classifyAll();
+});
+
+function openMove(item) {
+  moving = item;
+  $("moveItem").textContent = item.title;
+  $("moveName").value = "";
+  const option = (folder) => {
+    const id = folder?.id ?? null;
+    const here = id === item.folderId;
+    return el("button", { disabled: here, onclick: guard(async () => { $("moveDialog").close(); await moveTo(item, id); }) },
+      folderIcon(folder), here ? `${folderName(id)} (지금 폴더)` : folderName(id));
+  };
+  $("moveList").replaceChildren(...sortedFolders().map(option), ...(item.folderId ? [option(null)] : []));
+  $("moveDialog").showModal();
+}
+$("moveClose").onclick = () => $("moveDialog").close();
+$("moveNew").onsubmit = guard(async (e) => {
+  e.preventDefault();
+  const name = $("moveName").value;
+  const same = data.folders.find((f) => normalize(f.name) === normalize(name));
+  const folder = same ?? await store.saveFolder(null, name, "");
+  await store.moveItem(moving.id, folder.id);
+  $("moveDialog").close();
+  toast(`'${folder.name}' 폴더로 옮겼습니다.`);
+});
+
+function openFolder(folder) {
+  editing = folder;
+  $("folderTitle").textContent = folder ? "폴더 편집" : "새 폴더";
+  $("folderName").value = folder?.name ?? "";
+  $("folderDesc").value = folder?.desc ?? "";
+  $("folderError").textContent = "";
+  $("folderDelete").hidden = $("folderDeleteNote").hidden = !folder;
+  $("folderDialog").showModal();
+}
+$("addFolder").onclick = () => openFolder(null);
+$("folderClose").onclick = () => $("folderDialog").close();
+$("folderForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await store.saveFolder(editing?.id ?? null, $("folderName").value, $("folderDesc").value);
+    $("folderDialog").close();
+  } catch (error) { $("folderError").textContent = error.message; }
+};
+$("folderDelete").onclick = guard(async () => {
+  await store.removeFolder(editing.id);
+  $("folderDialog").close();
+  toast("폴더를 삭제했습니다. 링크는 미분류에 있습니다.");
+});
+
+const allKeys = () => [UNSORTED, ...data.folders.map((f) => f.id)];
+const anyOpen = () => data.folders.some((f) => open.has(f.id));
+$("menu").onbeforetoggle = () => { $("toggleAll").textContent = anyOpen() ? "폴더 모두 접기" : "폴더 모두 펼치기"; };
+$("toggleAll").onclick = () => setOpen(allKeys(), !anyOpen());
+$("menu").onclick = () => $("menu").hidePopover();
+
+function applySettings() {
+  document.documentElement.dataset.theme = settings.theme;
+  const form = $("settingsForm").elements;
+  for (const name of ["theme", "openIn", "sort"]) form[name].value = settings[name];
+  form.autoCreate.checked = settings.autoCreate;
+  form.readPage.checked = settings.readPage;
+  if (document.activeElement !== form.privateHosts) form.privateHosts.value = settings.privateHosts;
+  $("privateRow").hidden = !settings.readPage;
+  const on = !!settings.geminiKey;
+  $("geminiState").textContent = on ? "연결됨. 실패하면 내장 AI로 분류합니다." : "내 API 키를 넣으면 Google의 큰 모델로 분류합니다.";
+  $("geminiButton").textContent = on ? "연결 끊기" : "연결";
+}
+
+// 권한은 누른 직후에만 요청할 수 있어 다른 일보다 먼저 한다
+async function setReadPage(on) {
+  const readPage = on && await chrome.permissions.request(PAGE_ACCESS);
+  await store.saveSettings({ readPage });
+  applySettings();
+  if (!on) await chrome.permissions.remove(PAGE_ACCESS);
+  if (on) toast(readPage ? "이제 페이지 내용도 보고 분류합니다." : "권한이 없어 제목으로만 분류합니다.");
+}
+$("hintOn").onclick = guard(() => setReadPage(true));
+$("hintOff").onclick = guard(() => store.saveSettings({ readHint: false }));
+
+$("geminiButton").onclick = guard(async () => {
+  if (settings.geminiKey) {
+    await store.saveSettings({ geminiKey: "" });
+    await chrome.storage.local.remove("aiError");
+    return;
+  }
+  $("geminiForm").reset();
+  $("geminiError").textContent = "";
+  $("geminiDialog").showModal();
+});
+$("geminiClose").onclick = () => $("geminiDialog").close();
+$("geminiForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const geminiKey = $("geminiKey").value.trim();
+  $("geminiError").textContent = "";
+  $("geminiSave").disabled = true;
+  $("geminiSave").textContent = "확인하는 중";
+  try {
+    await checkKey(geminiKey);
+    await store.saveSettings({ geminiKey });
+    $("geminiDialog").close();
+  } catch (error) { $("geminiError").textContent = error.message; } finally {
+    $("geminiSave").disabled = false;
+    $("geminiSave").textContent = "동의하고 연결";
+  }
+};
+
+$("settingsForm").onchange = guard(async (e) => {
+  const form = $("settingsForm").elements;
+  if (e.target === form.readPage) return setReadPage(form.readPage.checked);
+  await store.saveSettings({ theme: form.theme.value, openIn: form.openIn.value, sort: form.sort.value, autoCreate: form.autoCreate.checked, privateHosts: form.privateHosts.value });
+});
+$("settingsForm").onsubmit = (e) => e.preventDefault();
+
+// 위치는 Chrome만 바꿀 수 있다. 확장은 지금 위치를 읽기만 한다 (Chrome 140+).
+async function showSide() {
+  if (!chrome.sidePanel.getLayout) return;
+  const { side } = await chrome.sidePanel.getLayout();
+  $("side").textContent = `지금 ${side === "left" ? "왼쪽" : "오른쪽"}입니다. Chrome 설정의 "측면 패널 위치"에서 바꿉니다.`;
+}
+$("openSettings").onclick = guard(async () => { $("settings").showModal(); await showSide(); });
+$("settingsClose").onclick = () => $("settings").close();
+$("openSide").onclick = guard(() => chrome.tabs.create({ url: "chrome://settings/appearance" }));
+window.addEventListener("focus", guard(showSide));
+
+$("wipe").onclick = () => {
+  $("wipeText").textContent = `링크 ${data.items.length}개와 폴더 ${data.folders.length}개가 사라지고 되돌릴 수 없습니다. 필요하면 먼저 파일로 내보내세요.`;
+  $("wipeDialog").showModal();
+};
+$("wipeClose").onclick = () => $("wipeDialog").close();
+$("wipeConfirm").onclick = guard(async () => {
+  $("wipeDialog").close();
+  $("settings").close();
+  await store.clearAll();
+  toast("모두 삭제했습니다.");
+});
+
+$("import").onclick = guard(async () => {
+  $("settings").close(); // 결과 알림이 설정 화면에 가리지 않게 한다
+  // 가져오기를 누를 때만 북마크 권한을 요청한다
+  if (!await chrome.permissions.request({ permissions: ["bookmarks"] })) return toast("북마크 권한이 없어 가져오지 못했습니다.");
+  const added = await store.importTree(await chrome.bookmarks.getTree());
+  toast(added ? `북마크 ${added}개를 가져왔습니다.` : "새로 가져올 북마크가 없습니다.");
+  await classifyAll();
+});
+
+$("export").onclick = guard(async () => {
+  const url = URL.createObjectURL(new Blob([store.exportHtml(await store.load())], { type: "text/html" }));
+  el("a", { href: url, download: "링크정리함.html" }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+
+// 아래 안내는 한 번에 하나만 보여준다
+async function refreshAI() {
+  const { aiError } = await chrome.storage.local.get("aiError");
+  const state = settings.geminiKey ? "gemini" : nanoState;
+  const canLoad = state === "downloadable" || state === "downloading";
+  const failed = state === "gemini" && aiError;
+  const hint = !failed && !canLoad && settings.readHint && !settings.readPage && data.items.length > 0;
+  $("aiText").textContent = failed ? `${aiError} 지금은 내장 AI나 규칙으로 분류합니다.`
+    : canLoad ? "AI를 내려받으면 더 정확하게 분류합니다. 용량이 커서 시간이 걸릴 수 있습니다."
+    : hint ? "페이지 내용까지 읽으면 제목이 모호한 글도 분류할 수 있습니다."
+    : state === "unavailable" ? "내장 AI를 쓸 수 없어 규칙으로 분류합니다." : "";
+  $("ai").hidden = !$("aiText").textContent;
+  $("aiReady").hidden = !canLoad;
+  $("hintOn").hidden = $("hintOff").hidden = !hint;
+}
+
+$("aiReady").onclick = async () => {
+  $("aiReady").disabled = true;
+  try {
+    const session = await LanguageModel.create({
+      ...NANO_OPTIONS,
+      monitor: (m) => m.addEventListener("downloadprogress", (e) => { $("aiText").textContent = `AI 내려받는 중 ${Math.round(e.loaded * 100)}%`; }),
+    });
+    session.destroy();
+    nanoState = await aiState();
+    await refreshAI();
+    toast("AI 준비가 끝났습니다.");
+    await classifyAll();
+  } catch (e) {
+    console.error(e);
+    $("aiText").textContent = `AI를 준비하지 못했습니다. ${e.message}`;
+  } finally { $("aiReady").disabled = false; }
+};
+
+$("search").oninput = render;
+chrome.storage.onChanged.addListener((_, area) => { if (area === "local") refresh(); });
+chrome.tabs.onActivated.addListener(refreshPage);
+chrome.tabs.onUpdated.addListener((id, change) => { if (id === page?.id && (change.url || change.title)) refreshPage(); });
+
+await refreshPage();
+if (settings.readPage && !await chrome.permissions.contains(PAGE_ACCESS)) await store.saveSettings({ readPage: false }); // Chrome에서 권한을 껐다
+await refresh();
+nanoState = await aiState();
+await refreshAI();
+await classifyAll();
