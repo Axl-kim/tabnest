@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Nano 북마크 분류 테스트",
+  "version": "0.1.0",
+  "description": "Gemini Nano의 북마크 분류 정확도와 속도를 측정합니다.",
+  "minimum_chrome_version": "138",
+  "action": { "default_title": "Nano 테스트 열기" },
+  "background": { "service_worker": "background.js" }
+}
