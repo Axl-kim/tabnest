@@ -17,9 +17,29 @@
   <symbol id="i-plus" viewBox="0 0 20 20"><path class="stroke" d="M2.5 14.5v-9a1 1 0 0 1 1-1h4L9 6.3h7.5a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM10 8.5v4.6M7.7 10.8h4.6"/></symbol>
   <symbol id="i-move" viewBox="0 0 20 20"><path class="stroke" d="M2.5 14.5v-9a1 1 0 0 1 1-1h4L9 6.3h7.5a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM7 10.8h5.5M10.6 8.7l2.1 2.1-2.1 2.1"/></symbol>
   <symbol id="i-trash" viewBox="0 0 20 20"><path class="stroke" d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10M8.5 9v4.2M11.5 9v4.2"/></symbol>
+  <symbol id="i-set" viewBox="0 0 20 20"><path class="stroke" d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 20 20"><path class="stroke" d="m6 6 8 8M14 6l-8 8"/></symbol>
   <symbol id="i-edit" viewBox="0 0 20 20"><path class="stroke" d="m4 16 .7-3.2L13 4.5 15.5 7l-8.3 8.3zM11.4 6.1l2.5 2.5"/></symbol>
 </svg>
 
+<nav>
+  <div role="tablist" aria-label="보기">
+    <button role="tab" id="tab-tabs" data-view="tabs" aria-controls="view-tabs">그룹탭</button>
+    <button role="tab" id="tab-marks" data-view="marks" aria-controls="view-marks">북마크</button>
+  </div>
+  <button id="openSettings" class="iconButton" title="설정" aria-label="설정"><svg class="icon"><use href="#i-set"/></svg></button>
+</nav>
+
+<section id="view-tabs" class="view" role="tabpanel" aria-labelledby="tab-tabs" hidden>
+  <header class="bar">
+    <label class="auto"><input type="checkbox" role="switch" id="autoGroup">자동 정리</label>
+    <button id="groupNow">지금 정리</button>
+  </header>
+  <p id="tabNote" class="note" role="status" hidden></p>
+  <div id="tabList" class="scroll"></div>
+</section>
+
+<section id="view-marks" class="view" role="tabpanel" aria-labelledby="tab-marks" hidden>
 <header>
   <section id="page" aria-label="지금 보는 페이지">
     <img id="pageIcon" alt="" hidden>
@@ -35,10 +55,14 @@
 
 <div id="menu" popover>
   <button id="toggleAll"></button>
-  <button id="openSettings">설정</button>
+  <button id="organizeAll">폴더에 있는 것까지 다시 정리</button>
+  <button id="discard">정리안 버리기</button>
+  <button id="undoCommit">마지막 적용 되돌리기</button>
 </div>
 
-<main id="list"></main>
+<div id="list" class="scroll"></div>
+<div id="draft" hidden><span id="draftText" role="status"></span><button id="draftStop">멈추기</button><button id="draftOpen" class="primary">미리보기</button></div>
+</section>
 
 <footer id="ai" hidden><span id="aiText"></span><button id="aiReady" hidden>AI 내려받기</button><button id="hintOn" hidden>켜기</button><button id="hintOff" hidden>닫기</button></footer>
 <div id="toast" role="status" hidden><span id="toastText"></span><button id="toastAction" hidden></button></div>
@@ -60,10 +84,10 @@
       <small>AI가 폴더를 고를 때 참고합니다. 비워도 됩니다.</small></label>
     <p id="folderError" class="error" role="alert"></p>
     <div class="row"><button type="button" id="folderDelete" class="danger">폴더 삭제</button><span class="space"></span><button type="button" id="folderClose">취소</button><button class="primary">저장</button></div>
-    <small id="folderDeleteNote">폴더를 지워도 안에 있던 링크는 미분류에 남습니다.</small>
+    <small id="folderDeleteNote"></small>
   </form>
 </dialog>
-<dialog id="settings" aria-labelledby="settingsTitle">
+<dialog id="settings" class="full" aria-labelledby="settingsTitle">
   <div class="settingsHead"><h2 id="settingsTitle">설정</h2><button id="settingsClose">닫기</button></div>
   <form id="settingsForm">
     <fieldset><legend>테마</legend><div class="segments">
@@ -88,9 +112,8 @@
   <div class="setting"><span>패널 위치<small id="side">Chrome 설정의 "측면 패널 위치"에서 바꿉니다.</small></span><button id="openSide">Chrome 설정 열기</button></div>
   <h3>데이터</h3>
   <div class="stack">
-    <button id="import">Chrome 북마크 가져오기</button>
     <button id="export">파일로 내보내기</button>
-    <button id="wipe" class="danger">전체 삭제</button>
+    <button id="wipe" class="danger">확장에 저장된 내용 지우기</button>
   </div>
 </dialog>
 
@@ -111,10 +134,18 @@
   </form>
 </dialog>
 
+<dialog id="preview" class="full" aria-labelledby="previewTitle">
+  <div class="settingsHead"><h2 id="previewTitle">적용 전 미리보기</h2><button id="previewClose">닫기</button></div>
+  <p class="note">아래에서 고른 것만 실제 Chrome 북마크에 적용합니다.</p>
+  <label class="check all"><input type="checkbox" id="previewAll">전체 선택</label>
+  <div id="previewList"></div>
+  <div class="commit"><button id="commit" class="primary"></button></div>
+</dialog>
+
 <dialog id="wipeDialog" aria-labelledby="wipeTitle">
-  <h2 id="wipeTitle">모두 삭제할까요?</h2>
+  <h2 id="wipeTitle">확장에 저장된 내용을 지울까요?</h2>
   <p id="wipeText"></p>
-  <div class="row end"><button id="wipeClose" autofocus>취소</button><button id="wipeConfirm" class="danger">모두 삭제</button></div>
+  <div class="row end"><button id="wipeClose" autofocus>취소</button><button id="wipeConfirm" class="danger">지우기</button></div>
 </dialog>
 <script type="module" src="panel.js"></script>
 </body>

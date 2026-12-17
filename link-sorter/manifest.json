@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
   "name": "링크 정리함",
-  "version": "1.1.0",
-  "description": "저장만 하면 내 PC 안의 AI가 알맞은 폴더에 넣어 주는 북마크 보관함",
+  "version": "1.2.0",
+  "description": "열린 탭은 AI가 그룹으로 묶고, 북마크는 미리 보고 정리하는 사이드바",
   "minimum_chrome_version": "138",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_title": "링크 정리함 열기" },
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "panel.html" },
-  "permissions": ["sidePanel", "storage", "unlimitedStorage", "tabs", "contextMenus", "favicon", "scripting"],
+  "permissions": ["sidePanel", "storage", "unlimitedStorage", "tabs", "contextMenus", "favicon", "scripting", "tabGroups"],
   "optional_permissions": ["bookmarks"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "commands": {

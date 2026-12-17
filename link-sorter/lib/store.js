@@ -10,7 +10,7 @@ export async function load() {
 }
 
 const PRIVATE_HOSTS = ["mail.google.com", "docs.google.com", "drive.google.com", "mail.naver.com", "mail.daum.net", "mail.kakao.com", "outlook.com", "outlook.live.com", "outlook.office.com", "sharepoint.com", "notion.so", "slack.com", "atlassian.net", "web.whatsapp.com"];
-const DEFAULTS = { theme: "system", openIn: "new", sort: "name", autoCreate: true, readPage: false, readHint: true, privateHosts: PRIVATE_HOSTS.join("\n"), geminiKey: "" };
+const DEFAULTS = { theme: "system", openIn: "new", sort: "name", autoCreate: true, readPage: false, readHint: true, autoGroup: true, privateHosts: PRIVATE_HOSTS.join("\n"), geminiKey: "" };
 
 export async function loadSettings() {
   return { ...DEFAULTS, ...(await chrome.storage.local.get("settings")).settings };
@@ -40,14 +40,14 @@ export function cleanUrl(raw) {
   return url.href;
 }
 
-const newItem = (url, title, folderId, by, createdAt = Date.now()) =>
+export const newItem = (url, title, folderId, by, createdAt = Date.now()) =>
   ({ id: crypto.randomUUID(), url, title: title?.trim() || url, folderId, by, createdAt });
 
 export function savePage({ url, title }, excerpt = "") {
   if (!canSave(url)) throw new Error("이 페이지는 저장할 수 없습니다.");
   const clean = cleanUrl(url);
   return update((data) => {
-    const existing = data.items.find((i) => i.url === clean);
+    const existing = data.items.find((i) => !i.removed && cleanUrl(i.url) === clean);
     if (existing) return { item: existing, duplicate: true };
     const item = newItem(clean, title, null, "pending");
     if (excerpt) item.excerpt = excerpt;
@@ -57,6 +57,15 @@ export function savePage({ url, title }, excerpt = "") {
 }
 
 const findFolder = (data, name) => data.folders.find((f) => normalize(f.name) === normalize(name));
+
+// 북마크바와 기타 북마크에 같은 이름의 폴더가 있으면 AI와 사용자가 구분할 수 있게 이름을 붙인다
+export function uniqueName(data, name, self, where) {
+  const taken = (n) => data.folders.some((f) => f !== self && normalize(f.name) === normalize(n));
+  if (!taken(name)) return name;
+  let n = 1, next = `${name} (${where})`;
+  while (taken(next)) next = `${name} (${where} ${++n})`;
+  return next;
+}
 
 export function ensureFolder(data, name, extra = {}) {
   const found = findFolder(data, name);
@@ -108,11 +117,17 @@ export function chooseFolder(id, choice) {
 export function removeItem(id) {
   return update((data) => {
     const at = data.items.findIndex((i) => i.id === id);
+    if (data.items[at]?.bookmarkId) { // 실제 북마크는 적용할 때 지운다
+      data.items[at].removed = true;
+      return data.items[at];
+    }
     return at < 0 ? null : data.items.splice(at, 1)[0];
   });
 }
 
 export const restoreItem = (item) => update((data) => {
+  const marked = data.items.find((i) => i.id === item.id);
+  if (marked) return void delete marked.removed;
   if (data.items.some((i) => i.url === item.url)) return;
   const folderId = data.folders.some((f) => f.id === item.folderId) ? item.folderId : null;
   data.items.push({ ...item, folderId });
@@ -121,37 +136,9 @@ export const restoreItem = (item) => update((data) => {
 // 링크와 폴더를 모두 지운다. 설정은 남긴다.
 export const clearAll = () => update((data) => { data.folders = []; data.items = []; });
 
-export const retryUnsorted = () => update((data) => {
-  for (const i of data.items) if (!i.folderId) i.by = "pending";
-});
-
 function dropEmptyAuto(data) {
   const used = new Set(data.items.map((i) => i.folderId));
   data.folders = data.folders.filter((f) => !f.auto || used.has(f.id));
-}
-
-// Chrome 북마크 트리를 보관함에 합친다. 폴더에 든 것은 그대로, 밖에 있던 것은 자동 분류 대상이 된다.
-export function importTree(tree) {
-  return update((data) => {
-    const urls = new Set(data.items.map((i) => i.url));
-    let added = 0;
-    const walk = (node, path) => {
-      for (const child of node.children ?? []) {
-        if (child.children) walk(child, [...path, child.title.trim() || "이름 없음"]);
-        else if (canSave(child.url)) {
-          const url = cleanUrl(child.url);
-          if (urls.has(url)) continue;
-          urls.add(url);
-          const folder = path.length ? ensureFolder(data, path.join(" / ")) : null;
-          data.items.push(newItem(url, child.title, folder?.id ?? null, folder ? "import" : "pending", child.dateAdded));
-          added++;
-        }
-      }
-    };
-    // 최상위(북마크바, 기타 북마크 등)는 폴더로 치지 않는다
-    for (const root of tree[0]?.children ?? []) walk(root, []);
-    return added;
-  });
 }
 
 const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -181,7 +168,7 @@ export function processPending() {
       const data = await load();
       const { autoCreate, geminiKey } = await loadSettings();
       const useAI = nano || (geminiKey && !geminiFailed);
-      const item = data.items.find((i) => !tried.has(i.id) && (i.by === "pending" || (useAI && i.by === "rule")));
+      const item = data.items.find((i) => !tried.has(i.id) && !i.removed && (i.by === "pending" || (useAI && i.by === "rule")));
       if (!item) return;
       tried.add(item.id);
       const { option, choices, by } = await classify(data.folders, data.items, item, {
@@ -192,7 +179,7 @@ export function processPending() {
       await update((now) => {
         const target = now.items.find((i) => i.id === item.id);
         if (!target || target.by !== item.by) return; // 분류하는 사이 사용자가 옮기거나 지웠다
-        let folderId = null;
+        let folderId = target.base ?? null; // 못 고르면 실제 북마크가 있던 폴더에 둔다
         if (option) {
           const mine = option.folderId && now.folders.find((f) => f.id === option.folderId);
           if (option.folderId && !mine) return; // 그 사이 폴더가 지워졌다. 다음 실행 때 다시 본다.

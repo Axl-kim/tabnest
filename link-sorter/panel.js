@@ -2,7 +2,9 @@ import { NANO_OPTIONS, aiState, hostOf, normalize } from "./lib/classify.js";
 import { PRESETS } from "./lib/presets.js";
 import { checkKey } from "./lib/gemini.js";
 import { PAGE_ACCESS, readExcerpt } from "./lib/page.js";
+import * as marks from "./lib/bookmarks.js";
 import * as store from "./lib/store.js";
+import { organizeTabs, readWindow } from "./lib/tabs.js";
 
 const $ = (id) => document.getElementById(id);
 const SEARCH_LIMIT = 200;
@@ -10,6 +12,9 @@ const UNSORTED = "unsorted";
 const open = new Set(JSON.parse(localStorage.getItem("open") ?? `["${UNSORTED}"]`)); // 펼친 폴더
 let data = { folders: [], items: [] };
 let settings = await store.loadSettings();
+let all = data; // 지울 예정인 링크까지 포함한 전체
+let linked = false; // Chrome 북마크를 불러왔는가
+let windowId;
 let moving = null;
 let editing = null;
 let toastTimer;
@@ -17,6 +22,7 @@ let watching = null; // 방금 저장한 링크. 분류가 끝나면 결과를 �
 let fresh = null; // 잠깐 강조할 링크
 let dragging = null;
 let page = null; // 지금 보는 탭
+let canUndo = false;
 let nanoState = "available"; // 확인하기 전에는 안내를 띄우지 않는다
 
 function el(tag, props = {}, ...children) {
@@ -91,7 +97,9 @@ function button(key, label, name, onclick) {
 }
 
 function itemRow(item, showFolder) {
-  const meta = item.by === "pending" ? "폴더 고르는 중" : item.by === "ask" ? "어느 폴더가 맞나요?" : [showFolder && folderName(item.folderId), hostOf(item.url)].filter(Boolean).join(" · ");
+  const changed = linked && item.by !== "pending" && item.by !== "ask" && (!item.bookmarkId || item.folderId !== item.base);
+  const note = !changed ? "" : item.bookmarkId ? `${item.base ? folderName(item.base) : item.root}에서 옮길 예정` : "북마크에 추가할 예정";
+  const meta = item.by === "pending" ? "폴더 고르는 중" : item.by === "ask" ? "어느 폴더가 맞나요?" : [showFolder && folderName(item.folderId), note || hostOf(item.url)].filter(Boolean).join(" · ");
   const link = el("a", { href: item.url, target: "_blank", rel: "noopener", draggable: false, title: `${item.title}\n${item.url}` },
     image(item.url),
     el("span", { className: "text" }, el("span", { className: "title", textContent: item.title }), el("span", { className: "meta", textContent: meta })));
@@ -104,7 +112,7 @@ function itemRow(item, showFolder) {
   const move = button(`move:${item.id}`, `${item.title} 이동`, "move", () => openMove(item));
   const remove = button(`remove:${item.id}`, `${item.title} 삭제`, "trash", guard(async () => {
     const gone = await store.removeItem(item.id);
-    if (gone) toast("링크를 삭제했습니다.", "되돌리기", guard(() => store.restoreItem(gone)));
+    if (gone) toast(gone.bookmarkId ? "지울 예정입니다. 미리보기에서 적용하세요." : "링크를 삭제했습니다.", "되돌리기", guard(() => store.restoreItem(gone)));
   }));
   const row = el("li", { draggable: true }, el("div", { className: "row-line" }, link, el("div", { className: "actions" }, move, remove)));
   if (item.by === "ask") {
@@ -119,6 +127,7 @@ function itemRow(item, showFolder) {
   }
   row.dataset.item = item.id;
   row.classList.toggle("pending", item.by === "pending" || item.by === "ask");
+  row.classList.toggle("moved", changed);
   row.classList.toggle("fresh", item.id === fresh);
   row.ondragstart = (e) => {
     dragging = item;
@@ -185,8 +194,7 @@ function listContent() {
   if (!data.items.length && !data.folders.length) {
     return [el("div", { className: "empty" },
       el("h2", { textContent: "저장하면 폴더로 정리됩니다" }),
-      el("p", { textContent: "보고 있는 페이지를 위에서 저장해 보세요. 쓰던 북마크를 가져와 시작해도 됩니다." }),
-      el("button", { textContent: "Chrome 북마크 가져오기", onclick: () => $("import").click() }))];
+      el("p", { textContent: "보고 있는 페이지를 위에서 저장해 보세요." })), linkCard()];
   }
   if (query) {
     const found = newest.filter((i) => normalize(`${i.title} ${i.url} ${folderName(i.folderId)}`).includes(query));
@@ -195,15 +203,15 @@ function listContent() {
     return [el("p", { className: "note", textContent: note }), el("ul", {}, ...found.slice(0, SEARCH_LIMIT).map((i) => itemRow(i, true)))];
   }
   const groups = Map.groupBy(newest, (i) => i.folderId ?? UNSORTED);
-  const sections = [];
+  const sections = linked ? [] : [linkCard()];
   const loose = groups.get(UNSORTED) ?? [];
   if (loose.length) {
     const pending = loose.filter((i) => i.by === "pending").length;
-    const retry = pending ? null : el("button", { className: "textButton", textContent: "다시 분류", onclick: guard(async () => {
-      await store.retryUnsorted();
-      await classifyAll();
-    }) });
-    sections.push(folderSection(UNSORTED, null, pending ? `분류 중 (${pending}개 남음)` : "미분류", loose, retry));
+    const waiting = loose.filter((i) => i.by !== "ask").length;
+    if (!pending && waiting) sections.push(el("div", { className: "callout" },
+      el("p", { textContent: `폴더에 없는 링크가 ${waiting}개 있습니다.` }),
+      el("button", { className: "primary", textContent: "AI로 정리하기", onclick: () => organize(false) })));
+    sections.push(folderSection(UNSORTED, null, "미분류", loose));
   }
   for (const f of sortedFolders()) {
     sections.push(folderSection(f.id, f, f.name, groups.get(f.id) ?? [], button(`edit:${f.id}`, `${f.name} 폴더 편집`, "edit", () => openFolder(f))));
@@ -211,7 +219,7 @@ function listContent() {
   return sections;
 }
 
-const savedPage = () => page && store.canSave(page.url) ? data.items.find((i) => i.url === store.cleanUrl(page.url)) : null;
+const savedPage = () => page && store.canSave(page.url) ? data.items.find((i) => store.cleanUrl(i.url) === store.cleanUrl(page.url)) : null;
 
 function renderPage() {
   const able = store.canSave(page?.url);
@@ -239,6 +247,162 @@ async function refreshPage() {
 }
 
 // 분류가 끝난 링크의 폴더를 펼쳐 어디로 갔는지 보여준다
+function linkCard() {
+  return el("div", { className: "callout" },
+    el("p", { textContent: "Chrome 북마크를 불러오면 AI가 폴더 정리안을 만들어 줍니다. 미리 보고 적용하기 전에는 실제 북마크가 바뀌지 않습니다." }),
+    el("button", { className: "primary", textContent: "Chrome 북마크 불러오기", onclick: guard(async () => {
+      if (!await chrome.permissions.request(marks.BOOKMARKS)) return toast("북마크 권한이 없어 불러오지 못했습니다.");
+      await connect();
+      const count = all.items.filter((i) => i.bookmarkId).length;
+      toast(`북마크 ${count}개를 불러왔습니다.`);
+    }) }));
+}
+
+// 실제 북마크가 다른 곳에서 바뀌면 따라간다
+let pullTimer;
+async function connect() {
+  linked = await marks.isLinked();
+  if (!linked) return;
+  const soon = () => { clearTimeout(pullTimer); pullTimer = setTimeout(guard(() => marks.pull()), 500); };
+  for (const name of ["onCreated", "onRemoved", "onChanged", "onMoved"]) chrome.bookmarks[name].addListener(soon);
+  await marks.pull();
+  await refresh();
+}
+
+const organize = guard(async (everything) => {
+  if (!await marks.organize(everything)) return toast("정리할 링크가 없습니다.");
+  await classifyAll();
+});
+
+function renderDraft() {
+  const pending = data.items.filter((i) => i.by === "pending").length;
+  const count = linked ? marks.changes(all).length : 0;
+  $("draft").hidden = !pending && !count;
+  $("draftText").textContent = pending ? `폴더 고르는 중, ${pending}개 남음` : `적용 전 변경 ${count}개`;
+  $("draftStop").hidden = pending < 2;
+  $("draftOpen").hidden = !count || pending > 0;
+}
+$("draftStop").onclick = guard(() => marks.stopOrganize());
+
+function openPreview() {
+  const list = marks.changes(all);
+  const boxes = new Map();
+  const count = () => {
+    const n = [...boxes.values()].filter((b) => b.checked).length;
+    $("commit").textContent = n ? `${n}개를 북마크에 적용` : "적용할 것을 고르세요";
+    $("commit").disabled = !n;
+    $("previewAll").checked = n === boxes.size;
+    $("previewAll").indeterminate = n > 0 && n < boxes.size;
+  };
+  const groups = Map.groupBy(list, (c) => c.type === "remove" ? "remove" : c.to ?? "");
+  $("previewList").replaceChildren(...[...groups].sort(([a], [b]) => (a === "remove") - (b === "remove") || a.localeCompare(b, "ko")).map(([name, rows]) => {
+    const remove = name === "remove";
+    const head = el("h3", {}, remove ? icon("trash", "plain") : folderIcon(name ? { name } : null), remove ? "삭제" : name || "폴더 없이", el("small", { textContent: `${rows.length}개` }));
+    if (rows[0].isNew) head.append(el("span", { className: "tag", textContent: "새 폴더" }));
+    return el("section", {}, head, ...rows.map((c) => {
+      const box = el("input", { type: "checkbox", checked: true, onchange: count });
+      boxes.set(c.id, box);
+      const meta = c.type === "add" ? "새로 추가" : remove ? `${c.from}에서 삭제` : `${c.from}에서 이동`;
+      return el("label", { className: "check", title: `${c.title}\n${c.url}` }, box, el("span", { className: "text" }, el("span", { className: "title", textContent: c.title }), el("span", { className: "meta", textContent: meta })));
+    }));
+  }));
+  $("previewAll").onchange = () => { for (const b of boxes.values()) b.checked = $("previewAll").checked; count(); };
+  $("commit").onclick = guard(async () => {
+    const ids = new Set([...boxes].filter(([, b]) => b.checked).map(([id]) => id));
+    $("commit").disabled = true;
+    $("commit").textContent = "적용하는 중";
+    try {
+      const { done, failed } = await marks.commit(ids);
+      await refresh();
+      toast(failed.length ? `${done}개를 적용했고 ${failed.length}개는 실패했습니다.` : `북마크 ${done}개를 적용했습니다.`, "되돌리기", undoCommit);
+    } finally { $("preview").close(); }
+  });
+  count();
+  $("preview").showModal();
+}
+$("draftOpen").onclick = openPreview;
+$("previewClose").onclick = () => $("preview").close();
+
+const undoCommit = guard(async () => {
+  const failed = await marks.undoCommit();
+  await refresh();
+  toast(failed ? `되돌렸지만 ${failed}개는 되돌리지 못했습니다.` : "적용하기 전으로 되돌렸습니다.");
+});
+$("undoCommit").onclick = undoCommit;
+$("organizeAll").onclick = () => organize(true);
+$("discard").onclick = guard(async () => { await marks.discard(); toast("정리안을 버렸습니다. 실제 북마크는 그대로입니다."); });
+
+// ---- 그룹탭
+const TAB_COLORS = { grey: "#7a828a", blue: "#3b78e7", red: "#d9453a", yellow: "#d99a00", green: "#2b9a53", pink: "#d4408e", purple: "#9555e0", cyan: "#0f93a3", orange: "#e07a2f" };
+const closedGroups = new Set();
+
+function tabRow(tab) {
+  const open = el("button", { className: "tabRow", title: `${tab.title}\n${tab.url}`, onclick: guard(() => chrome.tabs.update(tab.id, { active: true })) },
+    image(tab.url || "chrome://newtab"), el("span", { className: "title", textContent: tab.title || tab.url }));
+  open.setAttribute("aria-current", String(tab.active));
+  open.dataset.key = `tab:${tab.id}`;
+  return el("li", {}, el("div", { className: "row-line" }, open, el("div", { className: "actions" }, button(`close:${tab.id}`, `${tab.title} 닫기`, "close", guard(() => chrome.tabs.remove(tab.id))))));
+}
+
+function groupSection(key, title, color, tabs) {
+  const opened = !closedGroups.has(key);
+  const toggle = el("button", { className: "toggle", ariaExpanded: String(opened), onclick: () => { opened ? closedGroups.add(key) : closedGroups.delete(key); renderTabs(); } },
+    icon("chevron", "chevron"), el("span", { className: "dot" }), el("span", { className: "name", textContent: title }), el("span", { className: "count", textContent: tabs.length }));
+  toggle.dataset.key = `group:${key}`;
+  const section = el("section", { className: "group", ariaLabel: title }, el("div", { className: "row-line" }, toggle));
+  section.style.setProperty("--tab", color ?? "var(--line)");
+  if (opened) section.append(el("ul", {}, ...tabs.map(tabRow)));
+  return section;
+}
+
+let tabTimer;
+const renderTabsSoon = () => { clearTimeout(tabTimer); tabTimer = setTimeout(guard(renderTabs), 80); };
+async function renderTabs() {
+  const { groups, loose } = await readWindow(windowId);
+  const key = document.activeElement?.dataset?.key;
+  $("tabList").replaceChildren(
+    ...groups.sort((a, b) => (a.tabs[0]?.index ?? 0) - (b.tabs[0]?.index ?? 0)).map((g) => groupSection(g.id, g.title || "이름 없는 그룹", TAB_COLORS[g.color], g.tabs)),
+    ...(loose.length ? [groupSection("loose", "묶지 않은 탭", null, loose)] : []));
+  if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  $("tabNote").textContent = nanoState === "available" ? "" : "내장 AI를 쓸 수 없어 자동 정리는 쉽니다. '지금 정리'는 주제별 규칙으로 묶습니다.";
+  $("tabNote").hidden = !$("tabNote").textContent;
+}
+for (const e of [chrome.tabs.onCreated, chrome.tabs.onUpdated, chrome.tabs.onRemoved, chrome.tabs.onMoved, chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached, chrome.tabGroups.onCreated, chrome.tabGroups.onUpdated, chrome.tabGroups.onRemoved]) e.addListener(renderTabsSoon);
+
+$("autoGroup").onchange = guard(() => store.saveSettings({ autoGroup: $("autoGroup").checked }));
+$("groupNow").onclick = guard(async () => {
+  $("groupNow").disabled = true;
+  $("groupNow").textContent = "묶는 중";
+  try {
+    const moved = await organizeTabs(windowId);
+    await renderTabs();
+    if (moved.length) toast(`탭 ${moved.length}개를 묶었습니다.`, "되돌리기", guard(() => chrome.tabs.ungroup(moved)));
+    else toast("새로 묶을 탭이 없습니다.");
+  } finally {
+    $("groupNow").disabled = false;
+    $("groupNow").textContent = "지금 정리";
+  }
+});
+
+function showView(view) {
+  for (const b of document.querySelectorAll("[data-view]")) {
+    const on = b.dataset.view === view;
+    b.ariaSelected = String(on);
+    b.tabIndex = on ? 0 : -1;
+    $(`view-${b.dataset.view}`).hidden = !on;
+  }
+  localStorage.setItem("view", view);
+  refreshAI();
+}
+const viewTabs = document.querySelector("[role=tablist]");
+viewTabs.onclick = (e) => { if (e.target.dataset.view) showView(e.target.dataset.view); };
+viewTabs.onkeydown = (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const other = viewTabs.querySelector("[aria-selected=false]");
+  showView(other.dataset.view);
+  other.focus();
+};
+
 function announce() {
   const item = watching && data.items.find((i) => i.id === watching);
   if (!item || item.by === "pending") return;
@@ -252,11 +416,14 @@ function announce() {
 }
 
 async function refresh() {
-  [data, settings] = await Promise.all([store.load(), store.loadSettings()]);
+  [all, settings] = await Promise.all([store.load(), store.loadSettings()]);
+  data = { ...all, items: all.items.filter((i) => !i.removed) };
   applySettings();
   render();
+  renderDraft();
   announce();
   await refreshAI();
+  canUndo = !!await marks.lastCommit();
 }
 
 const classifyAll = guard(() => store.processPending());
@@ -300,7 +467,12 @@ function openFolder(folder) {
   $("folderName").value = folder?.name ?? "";
   $("folderDesc").value = folder?.desc ?? "";
   $("folderError").textContent = "";
-  $("folderDelete").hidden = $("folderDeleteNote").hidden = !folder;
+  // 실제 북마크 폴더의 이름과 삭제는 Chrome 북마크 관리자에 맡긴다
+  const real = !!folder?.bookmarkId;
+  $("folderName").readOnly = real;
+  $("folderDelete").hidden = !folder || real;
+  $("folderDeleteNote").hidden = !folder;
+  $("folderDeleteNote").textContent = real ? "이름을 바꾸거나 폴더를 지우려면 Chrome 북마크 관리자를 이용하세요." : "폴더를 지워도 안에 있던 링크는 미분류에 남습니다.";
   $("folderDialog").showModal();
 }
 $("addFolder").onclick = () => openFolder(null);
@@ -320,7 +492,11 @@ $("folderDelete").onclick = guard(async () => {
 
 const allKeys = () => [UNSORTED, ...data.folders.map((f) => f.id)];
 const anyOpen = () => data.folders.some((f) => open.has(f.id));
-$("menu").onbeforetoggle = () => { $("toggleAll").textContent = anyOpen() ? "폴더 모두 접기" : "폴더 모두 펼치기"; };
+$("menu").onbeforetoggle = () => {
+  $("organizeAll").hidden = $("discard").hidden = !linked;
+  $("undoCommit").hidden = !linked || !canUndo;
+  $("toggleAll").textContent = anyOpen() ? "폴더 모두 접기" : "폴더 모두 펼치기";
+};
 $("toggleAll").onclick = () => setOpen(allKeys(), !anyOpen());
 $("menu").onclick = () => $("menu").hidePopover();
 
@@ -330,6 +506,7 @@ function applySettings() {
   for (const name of ["theme", "openIn", "sort"]) form[name].value = settings[name];
   form.autoCreate.checked = settings.autoCreate;
   form.readPage.checked = settings.readPage;
+  $("autoGroup").checked = settings.autoGroup;
   if (document.activeElement !== form.privateHosts) form.privateHosts.value = settings.privateHosts;
   $("privateRow").hidden = !settings.readPage;
   const on = !!settings.geminiKey;
@@ -394,24 +571,19 @@ $("openSide").onclick = guard(() => chrome.tabs.create({ url: "chrome://settings
 window.addEventListener("focus", guard(showSide));
 
 $("wipe").onclick = () => {
-  $("wipeText").textContent = `링크 ${data.items.length}개와 폴더 ${data.folders.length}개가 사라지고 되돌릴 수 없습니다. 필요하면 먼저 파일로 내보내세요.`;
+  const own = data.items.filter((i) => !i.bookmarkId).length;
+  $("wipeText").textContent = `북마크에 적용하지 않은 링크 ${own}개와 정리안이 사라지고 되돌릴 수 없습니다. 실제 Chrome 북마크는 그대로이고, 북마크 권한은 해제합니다.`;
   $("wipeDialog").showModal();
 };
 $("wipeClose").onclick = () => $("wipeDialog").close();
 $("wipeConfirm").onclick = guard(async () => {
   $("wipeDialog").close();
   $("settings").close();
+  linked = false;
+  await chrome.permissions.remove(marks.BOOKMARKS).catch(console.warn);
   await store.clearAll();
-  toast("모두 삭제했습니다.");
-});
-
-$("import").onclick = guard(async () => {
-  $("settings").close(); // 결과 알림이 설정 화면에 가리지 않게 한다
-  // 가져오기를 누를 때만 북마크 권한을 요청한다
-  if (!await chrome.permissions.request({ permissions: ["bookmarks"] })) return toast("북마크 권한이 없어 가져오지 못했습니다.");
-  const added = await store.importTree(await chrome.bookmarks.getTree());
-  toast(added ? `북마크 ${added}개를 가져왔습니다.` : "새로 가져올 북마크가 없습니다.");
-  await classifyAll();
+  await chrome.storage.local.remove("lastCommit");
+  toast("확장에 저장된 내용을 지웠습니다.");
 });
 
 $("export").onclick = guard(async () => {
@@ -426,7 +598,7 @@ async function refreshAI() {
   const state = settings.geminiKey ? "gemini" : nanoState;
   const canLoad = state === "downloadable" || state === "downloading";
   const failed = state === "gemini" && aiError;
-  const hint = !failed && !canLoad && settings.readHint && !settings.readPage && data.items.length > 0;
+  const hint = !failed && !canLoad && settings.readHint && !settings.readPage && !$("view-marks").hidden && data.items.length > 0;
   $("aiText").textContent = failed ? `${aiError} 지금은 내장 AI나 규칙으로 분류합니다.`
     : canLoad ? "AI를 내려받으면 더 정확하게 분류합니다. 용량이 커서 시간이 걸릴 수 있습니다."
     : hint ? "페이지 내용까지 읽으면 제목이 모호한 글도 분류할 수 있습니다."
@@ -457,11 +629,15 @@ $("aiReady").onclick = async () => {
 $("search").oninput = render;
 chrome.storage.onChanged.addListener((_, area) => { if (area === "local") refresh(); });
 chrome.tabs.onActivated.addListener(refreshPage);
+showView(localStorage.getItem("view") ?? "tabs");
 chrome.tabs.onUpdated.addListener((id, change) => { if (id === page?.id && (change.url || change.title)) refreshPage(); });
 
 await refreshPage();
 if (settings.readPage && !await chrome.permissions.contains(PAGE_ACCESS)) await store.saveSettings({ readPage: false }); // Chrome에서 권한을 껐다
+windowId = (await chrome.windows.getCurrent()).id;
 await refresh();
+await connect();
 nanoState = await aiState();
+await renderTabs();
 await refreshAI();
 await classifyAll();

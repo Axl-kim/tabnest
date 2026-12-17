@@ -11,6 +11,7 @@ const chain = {};
 const locks = { request: (name, fn) => (chain[name] = (chain[name] ?? Promise.resolve()).catch(() => {}).then(fn)) };
 Object.defineProperty(globalThis, "navigator", { value: { locks }, configurable: true });
 const store = await import("../lib/store.js");
+const marks = await import("../lib/bookmarks.js");
 const reset = () => { db = {}; dropSessions(); delete globalThis.LanguageModel; };
 const folderOf = (title) => db.folders.find((f) => f.id === db.items.find((i) => i.title === title).folderId)?.name;
 
@@ -105,17 +106,9 @@ test("AI 상태 확인이 응답하지 않아도 규칙으로 분류한다", asy
   assert.equal(folderOf("속초 맛집"), "맛집");
 });
 
-test("북마크를 가져오고 내보낸다", async () => {
+test("북마크 파일로 내보낸다", async () => {
   reset();
-  const tree = [{ children: [{ title: "북마크바", children: [
-    { title: "밖", url: "https://a.com/1" },
-    { title: "일", children: [{ title: "<b>&", url: "https://a.com/2" }, { title: "하위", children: [{ title: "깊은", url: "https://a.com/3" }] }] },
-    { title: "코드", url: "javascript:alert(1)" },
-  ] }] }];
-  assert.equal(await store.importTree(tree), 3);
-  assert.equal(await store.importTree(tree), 0);
-  assert.equal(folderOf("깊은"), "일 / 하위");
-  assert.equal(db.items.find((i) => i.title === "밖").by, "pending");
+  await store.savePage({ url: "https://a.com/1", title: "<b>&" });
   const html = store.exportHtml(await store.load());
   assert.ok(html.includes("&lt;b&gt;&amp;") && html.includes("https://a.com/1"));
 });
@@ -204,7 +197,7 @@ test("Gemini는 키가 있을 때만 쓰고, 서버에 보관하지 않게 보�
   await store.processPending();
   assert.equal(sent.length, 0);
   await store.saveSettings({ geminiKey: "k" });
-  await store.retryUnsorted();
+  await marks.organize(false);
   await store.processPending();
   assert.equal(folderOf("가"), "쇼핑");
   assert.equal(sent[0].store, false);
@@ -264,4 +257,119 @@ test("제목으로 알 수 있으면 본문을 보지 않고, 모를 때만 본�
   await store.processPending();
   assert.equal(folderOf("오늘의 기록"), "맛집");
   assert.equal(folderOf("메모"), undefined);
+});
+
+// 순서(index)까지 흉내 내는 가짜 Chrome 북마크
+function fakeBookmarks() {
+  let n = 10;
+  const bar = { id: "1", title: "북마크바", folderType: "bookmarks-bar", syncing: false, children: [] };
+  const other = { id: "2", title: "기타 북마크", folderType: "other", syncing: false, children: [] };
+  const root = { id: "0", children: [bar, other] };
+  const find = (id, at = root) => at.id === id ? { node: at } : (at.children ?? []).reduce((hit, c) => hit ?? (c.id === id ? { node: c, parent: at } : find(id, c)), null);
+  const view = (node, parent) => ({ ...node, parentId: parent?.id, index: parent?.children.indexOf(node), ...(node.children && { children: node.children.map((c) => view(c, node)) }) });
+  chrome.bookmarks = {
+    getTree: async () => [view(root)],
+    getChildren: async (id) => find(id).node.children,
+    create: async ({ parentId, index, title, url }) => {
+      const node = { id: String(n++), title, ...(url ? { url, dateAdded: 1 } : { children: [] }) };
+      const list = find(parentId).node.children;
+      list.splice(index ?? list.length, 0, node);
+      return { ...node, parentId };
+    },
+    move: async (id, { parentId, index }) => {
+      const { node, parent } = find(id);
+      const list = find(parentId).node.children;
+      parent.children.splice(parent.children.indexOf(node), 1);
+      list.splice(index ?? list.length, 0, node);
+    },
+    remove: async (id) => {
+      const { node, parent } = find(id);
+      if (node.children?.length) throw new Error("비어 있지 않음");
+      parent.children.splice(parent.children.indexOf(node), 1);
+    },
+  };
+  const shape = (node) => node.children ? { [node.title ?? "root"]: node.children.map(shape) } : node.title;
+  return { bar, other, shape: () => JSON.stringify(shape(root)) };
+}
+
+async function seeded() {
+  reset();
+  const b = fakeBookmarks();
+  await chrome.bookmarks.create({ parentId: "1", title: "속초 맛집", url: "https://a.com/1" });
+  const f = await chrome.bookmarks.create({ parentId: "1", title: "일" });
+  await chrome.bookmarks.create({ parentId: "1", title: "부산 맛집", url: "https://a.com/2" });
+  await chrome.bookmarks.create({ parentId: f.id, title: "주간 회의", url: "https://a.com/3" });
+  await chrome.bookmarks.create({ parentId: "2", title: "메모", url: "https://a.com/4" });
+  await marks.pull();
+  return { ...b, f };
+}
+
+test("정리안은 적용하기 전까지 실제 북마크를 바꾸지 않는다", async () => {
+  const b = await seeded();
+  const before = b.shape();
+  assert.equal(marks.changes(db).length, 0);
+  assert.equal(await marks.organize(false), 3);
+  await store.processPending();
+  await store.removeItem(db.items.find((i) => i.title === "메모").id);
+  assert.equal(b.shape(), before);
+  assert.deepEqual(marks.changes(db).map((c) => [c.type, c.title, c.from, c.to, c.isNew]), [
+    ["move", "속초 맛집", "북마크바", "맛집", true], ["move", "부산 맛집", "북마크바", "맛집", true], ["remove", "메모", "기타 북마크", null, false]]);
+});
+
+test("고른 것만 적용하고, 되돌리면 순서까지 원래대로 돌아온다", async () => {
+  const b = await seeded();
+  const before = b.shape();
+  await marks.organize(false);
+  await store.processPending();
+  await store.removeItem(db.items.find((i) => i.title === "메모").id);
+  await store.savePage({ url: "https://new.com", title: "강릉 맛집" });
+  await store.processPending();
+  const list = marks.changes(db);
+  const skip = list.find((c) => c.title === "부산 맛집").id;
+  const r = await marks.commit(new Set(list.map((c) => c.id).filter((id) => id !== skip)));
+  assert.deepEqual(r, { done: 3, failed: [] });
+  assert.equal(b.shape(), JSON.stringify({ root: [{ 북마크바: [{ 일: ["주간 회의"] }, "부산 맛집", { 맛집: ["속초 맛집", "강릉 맛집"] }] }, { "기타 북마크": [] }] }));
+  assert.deepEqual(marks.changes(db).map((c) => [c.title, c.isNew]), [["부산 맛집", false]], "고르지 않은 것은 정리안에 남는다");
+  assert.equal(await marks.undoCommit(), 0);
+  assert.equal(b.shape(), before);
+  assert.ok(db.items.some((i) => i.title === "강릉 맛집" && !i.bookmarkId), "새로 저장한 링크는 초안에 남는다");
+});
+
+test("Chrome에서 바꾼 북마크를 따라가되 정리안은 지킨다", async () => {
+  const b = await seeded();
+  const at = (t) => db.items.find((i) => i.title === t);
+  const mine = await store.saveFolder(null, "내 폴더", "");
+  await store.moveItem(at("부산 맛집").id, mine.id);
+  await chrome.bookmarks.move(at("속초 맛집").bookmarkId, { parentId: b.f.id });
+  await chrome.bookmarks.move(at("부산 맛집").bookmarkId, { parentId: b.f.id });
+  await chrome.bookmarks.remove(at("메모").bookmarkId);
+  await marks.pull();
+  assert.equal(folderOf("속초 맛집"), "일");
+  assert.equal(folderOf("부산 맛집"), "내 폴더");
+  assert.equal(at("메모"), undefined);
+  await marks.discard();
+  assert.equal(folderOf("부산 맛집"), "일");
+  assert.equal(marks.changes(db).length, 0);
+});
+
+test("주소가 같은 북마크와 이름이 같은 폴더도 따로 다룬다", async () => {
+  reset();
+  fakeBookmarks();
+  for (const parentId of ["1", "2"]) {
+    const f = await chrome.bookmarks.create({ parentId, title: "맛집" });
+    await chrome.bookmarks.create({ parentId: f.id, title: "같은 글", url: "https://a.com" });
+  }
+  await marks.pull();
+  await marks.pull();
+  assert.deepEqual(db.folders.map((f) => f.name), ["맛집", "맛집 (기타 북마크)"]);
+  assert.equal(db.items.length, 2);
+  assert.equal(marks.changes(db).length, 0);
+});
+
+test("AI가 폴더를 못 고르면 북마크가 있던 폴더에 그대로 둔다", async () => {
+  await seeded();
+  await marks.organize(true);
+  await store.processPending();
+  assert.equal(folderOf("주간 회의"), "일");
+  assert.ok(!marks.changes(db).some((c) => c.title === "주간 회의"));
 });
