@@ -6,7 +6,8 @@ import { isPrivate, joinFrames } from "../lib/page.js";
 import { buildOptions, byNano, dropSessions, byLearning, byRules, classify } from "../lib/classify.js";
 
 let db = {};
-globalThis.chrome = { storage: { local: { get: async () => structuredClone(db), set: async (v) => { db = { ...db, ...structuredClone(v) }; }, remove: async (k) => { delete db[k]; } } } };
+let session = {};
+globalThis.chrome = { storage: { session: { get: async () => structuredClone(session), set: async (v) => { session = { ...session, ...structuredClone(v) }; } }, local: { get: async () => structuredClone(db), set: async (v) => { db = { ...db, ...structuredClone(v) }; }, remove: async (k) => { delete db[k]; } } } };
 const chain = {};
 const locks = { request: (name, fn) => (chain[name] = (chain[name] ?? Promise.resolve()).catch(() => {}).then(fn)) };
 Object.defineProperty(globalThis, "navigator", { value: { locks }, configurable: true });
@@ -372,4 +373,158 @@ test("AI가 폴더를 못 고르면 북마크가 있던 폴더에 그대로 둔�
   await store.processPending();
   assert.equal(folderOf("주간 회의"), "일");
   assert.ok(!marks.changes(db).some((c) => c.title === "주간 회의"));
+});
+
+test("열린 탭을 사이드바 안에서만 묶고, 사용자가 옮긴 것은 지킨다", async () => {
+  reset(); session = {};
+  const tab = (id, title, url = `https://s${id}.com/`) => ({ id, title, url, status: "complete" });
+  let tabs = [tab(1, "속초 맛집"), tab(2, "속초 숙소"), tab(3, "React useEffect"), tab(4, "useEffect 무한 루프"), tab(5, "오늘의 날씨"), tab(6, "새 탭", "chrome://newtab/")];
+  chrome.tabs = { query: async () => structuredClone(tabs) };
+  const asked = [];
+  const s = { destroy() {}, prompt: async (text, o) => {
+    asked.push(text);
+    const lines = text.split("\n");
+    if (o.responseConstraint.properties.groups) return JSON.stringify({ groups: [["속초 여행", /속초/], ["useEffect", /useEffect/]]
+      .map(([name, re]) => ({ name, tabs: lines.flatMap((l, i) => re.test(l) ? [i + 1] : []) })) });
+    const names = o.responseConstraint.properties.group.enum;
+    return JSON.stringify({ group: /속초/.test(text) ? names.find((n) => n.includes("속초")) : "None" });
+  } };
+  globalThis.LanguageModel = { availability: async () => "available", create: async () => s };
+  const tabsLib = await import("../lib/tabs.js");
+  const view = async () => (await tabsLib.loadGroups(1)).groups.map((g) => `${g.name}:${g.tabs.join("")}`).join(" ");
+
+  assert.equal(await tabsLib.organizeTabs(1), 4);
+  assert.equal(await view(), "속초 여행:12 useEffect:34");
+  const calls = asked.length;
+  assert.equal(await tabsLib.organizeTabs(1), 0, "바뀐 게 없으면 다시 묻지 않는다");
+  assert.equal(asked.length, calls);
+
+  tabs.push(tab(7, "속초 케이블카"));
+  await tabsLib.organizeTabs(1);
+  assert.equal(await view(), "속초 여행:127 useEffect:34");
+
+  const react = (await tabsLib.loadGroups(1)).groups[1].id;
+  await tabsLib.moveTab(1, 2, react);
+  tabs = tabs.filter((t) => t.id !== 4);
+  tabs[0].url = "https://other.com/";
+  tabs[0].title = "주식 뉴스";
+  await tabsLib.organizeTabs(1);
+  assert.equal(await view(), "속초 여행:7 useEffect:32", "닫힌 탭은 빠지고, 다른 페이지로 간 탭은 다시 보고, 옮긴 탭은 그대로");
+
+  await tabsLib.saveGroup(1, react, { name: "  리액트 공부  " });
+  assert.match(await view(), /리액트 공부:32/);
+  assert.equal(await tabsLib.organizeTabs(1, { fresh: true }), 2);
+  assert.equal(await view(), "속초 여행:27", "처음부터 다시 묶으면 직접 옮긴 기록도 지운다");
+});
+
+test("사이드바 묶음을 Chrome 탭 그룹으로 만들고, 같은 이름의 그룹에는 더한다", async () => {
+  const { toChromeGroup, renameChromeGroup, chromeColor } = await import("../lib/tabs.js");
+  const tabs = [1, 2, 3, 4].map((id) => ({ id, windowId: 1, groupId: -1, pinned: id === 4 }));
+  const groups = [];
+  chrome.tabs = {
+    query: async () => structuredClone(tabs),
+    group: async ({ tabIds, groupId, createProperties }) => {
+      if (groupId === undefined) { groupId = groups.length + 10; groups.push({ id: groupId, windowId: createProperties.windowId, title: "" }); }
+      for (const t of tabs) if (tabIds.includes(t.id)) t.groupId = groupId;
+      return groupId;
+    },
+  };
+  chrome.tabGroups = {
+    query: async ({ windowId }) => structuredClone(groups.filter((g) => g.windowId === windowId)),
+    update: async (id, change) => Object.assign(groups.find((g) => g.id === id), change),
+  };
+  assert.equal(chromeColor(5), "red");
+  assert.equal(chromeColor(215), "blue");
+  const made = await toChromeGroup(1, "속초 여행", [1, 2, 4], "green");
+  assert.deepEqual(made.tabIds, [1, 2], "고정 탭은 넣지 않는다");
+  assert.deepEqual(groups, [{ id: 10, windowId: 1, title: "속초 여행", color: "green" }]);
+  const more = await toChromeGroup(1, "속초 여행", [1, 2, 3], "blue");
+  assert.deepEqual(more.tabIds, [3], "이미 들어간 탭은 건너뛰고 같은 그룹에 더한다");
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].color, "green", "이미 있는 그룹의 색은 바꾸지 않는다");
+  assert.equal((await toChromeGroup(1, "속초 여행", [1, 2, 3], "green")).tabIds.length, 0);
+  await toChromeGroup(1, "이사 준비", [3], "green");
+  assert.equal(groups[1].color, "cyan", "다른 그룹이 쓰는 색은 피한다");
+  await renameChromeGroup(1, "속초 여행", "강릉 여행");
+  assert.equal(groups[0].title, "강릉 여행");
+});
+
+// 가짜 탭과 AI. cluster(lines, reversed)와 join(text, names)로 답을 정한다.
+async function tabWorld(tabs, { cluster, join }) {
+  reset(); session = {};
+  chrome.tabs = { query: async () => structuredClone(tabs) };
+  const s = { destroy() {}, prompt: async (text, o) => {
+    const lines = text.split("\n");
+    if (o.responseConstraint.properties.groups) return JSON.stringify({ groups: cluster(lines) });
+    return JSON.stringify({ group: join(text, o.responseConstraint.properties.group.enum) ?? "None" });
+  } };
+  globalThis.LanguageModel = { availability: async () => "available", create: async () => s };
+  const lib = await import("../lib/tabs.js");
+  const view = async () => {
+    const st = await lib.loadGroups(1);
+    return [st.groups.map((g) => `${g.name}${g.preset ? "*" : ""}:${g.tabs.join("")}`).join(" "), JSON.stringify(st.maybe)];
+  };
+  return { lib, view };
+}
+const tab = (id, title) => ({ id, title, url: `https://s${id}.com/`, status: "complete" });
+const pickBy = (re) => (lines) => [{ name: "속초 여행", tabs: lines.flatMap((l, i) => re(l, lines) ? [i + 1] : []) }];
+
+test("묶음 후보가 갈리면 바로 넣지 않고 물어본다", async () => {
+  const tabs = [tab(1, "속초 맛집"), tab(2, "속초 숙소"), tab(3, "강릉 카페")];
+  // 순서에 따라 답이 바뀌는 탭(3)과 그렇지 않은 탭
+  const { lib, view } = await tabWorld(tabs, {
+    cluster: pickBy((l) => /속초/.test(l)),
+    join: (text, names) => /강릉/.test(text) ? names[0] : null,
+  });
+  await lib.organizeTabs(1);
+  const [, groups] = await view();
+  assert.equal(groups, "{}");
+  await lib.saveGroup(1, null, { name: "강원도", keep: false });
+  tabs.push(tab(4, "강릉 맛집"));
+  await lib.organizeTabs(1);
+  const st = await lib.loadGroups(1);
+  assert.equal(st.maybe[4]?.length, 2, "두 번 물어 답이 갈린 탭은 후보 둘을 보여준다");
+  assert.equal(st.maybe[3]?.length, 2);
+  await lib.moveTab(1, 4, st.groups.find((g) => g.name === "강원도").id);
+  await lib.dismissMaybe(1, 3);
+  const [shape, maybe] = await view();
+  assert.equal(shape, "속초 여행:12 강원도:4");
+  assert.equal(maybe, "{}");
+  await lib.organizeTabs(1);
+  assert.equal((await view())[1], "{}", "거절한 탭은 다시 묻지 않는다");
+});
+
+test("두 번 묶은 결과가 다르면 겹치는 탭만 묶고 나머지는 물어본다", async () => {
+  const tabs = [tab(1, "속초 맛집"), tab(2, "속초 숙소"), tab(3, "속초 근처 카페"), tab(4, "날씨")];
+  // 뒤집은 순서(날씨가 먼저)일 때는 카페를 빼고 묶는다
+  const { lib, view } = await tabWorld(tabs, {
+    cluster: pickBy((l, lines) => /속초/.test(l) && !(/카페/.test(l) && /날씨/.test(lines[0]))),
+    join: () => null,
+  });
+  assert.equal(await lib.organizeTabs(1), 2);
+  const [shape, maybe] = await view();
+  assert.equal(shape, "속초 여행:12");
+  assert.deepEqual(Object.keys(JSON.parse(maybe)), ["3"]);
+});
+
+test("미리 만든 묶음은 비어 있어도 남고, AI가 먼저 채운다", async () => {
+  const tabs = [tab(1, "이삿짐센터 견적"), tab(2, "날씨")];
+  const { lib, view } = await tabWorld(tabs, {
+    cluster: () => [],
+    join: (text, names) => /이삿짐|입주/.test(text) ? names.find((n) => n.includes("이사")) : null,
+  });
+  const g = await lib.saveGroup(1, null, { name: "이사 준비", desc: "이삿짐센터, 입주 청소", keep: true });
+  assert.equal((await view())[0], "이사 준비*:");
+  await lib.organizeTabs(1);
+  assert.equal((await view())[0], "이사 준비*:1");
+  assert.deepEqual(db.tabPresets, [{ id: g.id, name: "이사 준비", desc: "이삿짐센터, 입주 청소" }]);
+  session = {}; // 브라우저를 다시 열었다
+  tabs.push(tab(3, "입주 청소 업체"));
+  await lib.organizeTabs(1, { fresh: true });
+  assert.equal((await view())[0], "이사 준비*:13");
+  await assert.rejects(lib.saveGroup(1, g.id, { name: "  " }), /이름/);
+  await lib.removeGroup(1, g.id);
+  assert.deepEqual([(await view())[0], db.tabPresets], ["", []]);
+  await lib.organizeTabs(1);
+  assert.equal((await view())[0], "", "지운 묶음의 탭은 곧바로 다시 묶지 않는다");
 });

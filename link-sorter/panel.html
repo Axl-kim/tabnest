@@ -19,6 +19,7 @@
   <symbol id="i-trash" viewBox="0 0 20 20"><path class="stroke" d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10M8.5 9v4.2M11.5 9v4.2"/></symbol>
   <symbol id="i-set" viewBox="0 0 20 20"><path class="stroke" d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></symbol>
   <symbol id="i-close" viewBox="0 0 20 20"><path class="stroke" d="m6 6 8 8M14 6l-8 8"/></symbol>
+  <symbol id="i-group" viewBox="0 0 20 20"><path class="stroke" d="M3 8.5h14v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM4.5 8.5l.8-3h4.4l.8 3M11.5 8.5l.6-2h2.8l.6 2"/></symbol>
   <symbol id="i-edit" viewBox="0 0 20 20"><path class="stroke" d="m4 16 .7-3.2L13 4.5 15.5 7l-8.3 8.3zM11.4 6.1l2.5 2.5"/></symbol>
 </svg>
 
@@ -32,8 +33,10 @@
 
 <section id="view-tabs" class="view" role="tabpanel" aria-labelledby="tab-tabs" hidden>
   <header class="bar">
-    <label class="auto"><input type="checkbox" role="switch" id="autoGroup">자동 정리</label>
-    <button id="groupNow">지금 정리</button>
+    <span id="tabCount" class="muted"></span>
+    <button id="newGroup" class="iconButton" title="묶음 만들기" aria-label="묶음 만들기"><svg class="icon"><use href="#i-plus"/></svg></button>
+    <button id="groupNow">다시 묶기</button>
+    <button id="groupAll" class="primary" hidden>모두 그룹화</button>
   </header>
   <p id="tabNote" class="note" role="status" hidden></p>
   <div id="tabList" class="scroll"></div>
@@ -90,6 +93,8 @@
 <dialog id="settings" class="full" aria-labelledby="settingsTitle">
   <div class="settingsHead"><h2 id="settingsTitle">설정</h2><button id="settingsClose">닫기</button></div>
   <form id="settingsForm">
+    <label class="setting"><span>탭 자동으로 묶기<small>탭을 열면 AI가 사이드바 안에서 묶습니다. Chrome 탭 그룹은 버튼을 누를 때만 만듭니다.</small></span>
+      <input type="checkbox" role="switch" name="autoGroup"></label>
     <fieldset><legend>테마</legend><div class="segments">
       <label><input type="radio" name="theme" value="system">시스템</label>
       <label><input type="radio" name="theme" value="light">밝게</label>
@@ -140,6 +145,19 @@
   <label class="check all"><input type="checkbox" id="previewAll">전체 선택</label>
   <div id="previewList"></div>
   <div class="commit"><button id="commit" class="primary"></button></div>
+</dialog>
+
+<dialog id="groupDialog" aria-labelledby="groupTitle">
+  <form id="groupForm">
+    <h2 id="groupTitle"></h2>
+    <label>이름 <input id="groupName" required maxlength="30" placeholder="예: 이사 준비"></label>
+    <label>어떤 탭을 넣을까요?
+      <textarea id="groupDesc" rows="2" maxlength="200" placeholder="예: 이삿짐센터, 입주 청소, 전입신고"></textarea>
+      <small>AI가 탭을 넣을 때 참고합니다. 비워도 됩니다.</small></label>
+    <label class="check"><input type="checkbox" id="groupKeep"><span>미리 만든 묶음으로 남기기<small>탭이 없어도, 브라우저를 다시 열어도 남아 있고 AI가 먼저 채웁니다.</small></span></label>
+    <p id="groupError" class="error" role="alert"></p>
+    <div class="row"><button type="button" id="groupDelete" class="danger">묶음 지우기</button><span class="space"></span><button type="button" id="groupClose">취소</button><button class="primary">저장</button></div>
+  </form>
 </dialog>
 
 <dialog id="wipeDialog" aria-labelledby="wipeTitle">

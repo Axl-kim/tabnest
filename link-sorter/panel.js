@@ -4,7 +4,7 @@ import { checkKey } from "./lib/gemini.js";
 import { PAGE_ACCESS, readExcerpt } from "./lib/page.js";
 import * as marks from "./lib/bookmarks.js";
 import * as store from "./lib/store.js";
-import { organizeTabs, readWindow } from "./lib/tabs.js";
+import { chromeColor, dismissMaybe, isWeb, loadGroups, moveTab, organizeTabs, removeGroup, renameChromeGroup, saveGroup, toChromeGroup } from "./lib/tabs.js";
 
 const $ = (id) => document.getElementById(id);
 const SEARCH_LIMIT = 200;
@@ -332,57 +332,180 @@ $("undoCommit").onclick = undoCommit;
 $("organizeAll").onclick = () => organize(true);
 $("discard").onclick = guard(async () => { await marks.discard(); toast("정리안을 버렸습니다. 실제 북마크는 그대로입니다."); });
 
-// ---- 그룹탭
-const TAB_COLORS = { grey: "#7a828a", blue: "#3b78e7", red: "#d9453a", yellow: "#d99a00", green: "#2b9a53", pink: "#d4408e", purple: "#9555e0", cyan: "#0f93a3", orange: "#e07a2f" };
+// ---- 그룹탭: 열린 탭을 사이드바 안에서만 폴더처럼 묶는다
+const LOOSE = "loose";
 const closedGroups = new Set();
+let groupDrag = null;
+let editingGroup = null;
+let autoState = "done";
 
-function tabRow(tab) {
+function tabRow(tab, groupId, maybe = []) {
   const open = el("button", { className: "tabRow", title: `${tab.title}\n${tab.url}`, onclick: guard(() => chrome.tabs.update(tab.id, { active: true })) },
-    image(tab.url || "chrome://newtab"), el("span", { className: "title", textContent: tab.title || tab.url }));
+    el("img", { src: favicon(tab.url), alt: "", draggable: false }),
+    el("span", { className: "text" }, el("span", { className: "title", textContent: tab.title || tab.url }), el("span", { className: "meta", textContent: maybe.length ? "어느 묶음에 넣을까요?" : hostOf(tab.url) })));
   open.setAttribute("aria-current", String(tab.active));
   open.dataset.key = `tab:${tab.id}`;
-  return el("li", {}, el("div", { className: "row-line" }, open, el("div", { className: "actions" }, button(`close:${tab.id}`, `${tab.title} 닫기`, "close", guard(() => chrome.tabs.remove(tab.id))))));
+  const close = button(`close:${tab.id}`, `${tab.title} 탭 닫기`, "close", guard(() => chrome.tabs.remove(tab.id)));
+  const row = el("li", { draggable: true }, el("div", { className: "row-line" }, open, el("div", { className: "actions" }, close)));
+  if (maybe.length) {
+    row.classList.add("pending");
+    const pick = (g) => {
+      const b = el("button", { onclick: guard(() => moveTab(windowId, tab.id, g.id)) }, folderIcon({ name: g.name }), g.name);
+      b.dataset.key = `pick:${tab.id}:${g.id}`;
+      return b;
+    };
+    const no = el("button", { textContent: "아님", title: "어느 묶음도 아닙니다", onclick: guard(() => dismissMaybe(windowId, tab.id)) });
+    row.append(el("div", { className: "choices" }, ...maybe.map(pick), no));
+  }
+  row.ondragstart = (e) => { groupDrag = { tab: tab.id, from: groupId }; e.dataTransfer.effectAllowed = "move"; row.classList.add("dragging"); };
+  row.ondragend = () => { groupDrag = null; renderTabsSoon(); };
+  return row;
 }
 
-function groupSection(key, title, color, tabs) {
-  const opened = !closedGroups.has(key);
-  const toggle = el("button", { className: "toggle", ariaExpanded: String(opened), onclick: () => { opened ? closedGroups.add(key) : closedGroups.delete(key); renderTabs(); } },
-    icon("chevron", "chevron"), el("span", { className: "dot" }), el("span", { className: "name", textContent: title }), el("span", { className: "count", textContent: tabs.length }));
-  toggle.dataset.key = `group:${key}`;
-  const section = el("section", { className: "group", ariaLabel: title }, el("div", { className: "row-line" }, toggle));
-  section.style.setProperty("--tab", color ?? "var(--line)");
-  if (opened) section.append(el("ul", {}, ...tabs.map(tabRow)));
+function groupBlock(group, tabs, maybe = {}, groups = [], chromeId = null) {
+  const id = group?.id ?? LOOSE;
+  const name = group?.name ?? "묶지 않은 탭";
+  const opened = !closedGroups.has(id);
+  const toggle = el("button", { className: "toggle", title: group?.desc ? `${name}\n${group.desc}` : name, ariaExpanded: String(opened), onclick: () => { opened ? closedGroups.add(id) : closedGroups.delete(id); renderTabs(); } },
+    icon("chevron", "chevron"), folderIcon(group ? { name } : null, opened), el("span", { className: "name", textContent: name }),
+    ...(group?.preset ? [el("span", { className: "tag", textContent: "고정" })] : []),
+    ...(chromeId !== null ? [el("span", { className: "tag", title: "같은 이름의 Chrome 탭 그룹이 있습니다", textContent: "탭 그룹" })] : []),
+    el("span", { className: "count", textContent: tabs.length, ariaLabel: `탭 ${tabs.length}개` }));
+  toggle.dataset.key = `group:${id}`;
+  const line = el("div", { className: "row-line" }, toggle);
+  if (group) line.append(el("div", { className: "actions" },
+    ...(outside(tabs, chromeId).length ? [button(`gchrome:${id}`, chromeId !== null ? `${name} 탭 그룹에 ${outside(tabs, chromeId).length}개 더 넣기` : `${name}을(를) Chrome 탭 그룹으로 만들기`, "group", guard(() => groupInChrome([{ name, tabs }])))] : []),
+    button(`gedit:${id}`, `${name} 편집`, "edit", () => openGroup(group)),
+    ...(tabs.length ? [button(`gclose:${id}`, `${name} 탭 모두 닫기`, "close", guard(async () => {
+      await chrome.tabs.remove(tabs.map((t) => t.id));
+      toast(`탭 ${tabs.length}개를 닫았습니다. 다시 열려면 ⌘⇧T(Windows는 Ctrl+Shift+T)를 누르세요.`);
+    }))] : [])));
+  const section = el("section", { className: "folder", ariaLabel: name }, line);
+  if (opened) {
+    const rows = tabs.map((t) => tabRow(t, id, (maybe[t.id] ?? []).map((g) => groups.find((x) => x.id === g)).filter(Boolean)));
+    section.append(el("ul", {}, ...(rows.length ? rows : [el("li", { className: "none", textContent: "비어 있습니다. 탭을 끌어다 놓거나 AI가 채우기를 기다리세요." })])));
+  }
+  const accepts = () => groupDrag && groupDrag.from !== id;
+  section.ondragover = (e) => { if (accepts()) { e.preventDefault(); section.classList.add("drop"); } };
+  section.ondragleave = (e) => { if (!section.contains(e.relatedTarget)) section.classList.remove("drop"); };
+  section.ondrop = guard(async (e) => {
+    if (!accepts()) return;
+    e.preventDefault();
+    await moveTab(windowId, groupDrag.tab, group?.id ?? null);
+  });
   return section;
+}
+
+// 아직 Chrome 탭 그룹에 들어가지 않은 탭 (고정 탭은 그룹에 넣지 않는다)
+const outside = (tabs, chromeId) => tabs.filter((t) => !t.pinned && t.groupId !== chromeId);
+
+// 누른 묶음만 실제 Chrome 탭 그룹으로 만든다. 같은 이름의 그룹이 있으면 거기에 더한다.
+async function groupInChrome(list) {
+  const done = [];
+  for (const { name, tabs } of list) {
+    const made = await toChromeGroup(windowId, name, tabs.map((t) => t.id), chromeColor(folderHue(name)));
+    if (made.tabIds.length) done.push(made);
+  }
+  const moved = done.flatMap((d) => d.tabIds);
+  renderTabsSoon();
+  if (!moved.length) return toast("이미 모두 탭 그룹에 들어 있습니다.");
+  toast(done.length > 1 ? `탭 그룹 ${done.length}개로 탭 ${moved.length}개를 묶었습니다.` : `'${list.find((l) => l.tabs.some((t) => t.id === moved[0]))?.name}' 탭 그룹에 탭 ${moved.length}개를 넣었습니다.`,
+    "되돌리기", guard(async () => { await chrome.tabs.ungroup(moved); toast("탭 그룹에서 뺐습니다."); }));
+}
+
+function openGroup(group) {
+  editingGroup = group;
+  $("groupTitle").textContent = group ? "묶음 편집" : "묶음 만들기";
+  $("groupName").value = group?.name ?? "";
+  $("groupDesc").value = group?.desc ?? "";
+  $("groupKeep").checked = group ? !!group.preset : true;
+  $("groupError").textContent = "";
+  $("groupDelete").hidden = !group;
+  $("groupDialog").showModal();
 }
 
 let tabTimer;
 const renderTabsSoon = () => { clearTimeout(tabTimer); tabTimer = setTimeout(guard(renderTabs), 80); };
 async function renderTabs() {
-  const { groups, loose } = await readWindow(windowId);
+  if (groupDrag) return;
+  const tabs = (await chrome.tabs.query({ windowId })).filter(isWeb);
+  const byId = new Map(tabs.map((t) => [t.id, t]));
+  const [state, chromeGroups] = await Promise.all([loadGroups(windowId), chrome.tabGroups.query({ windowId })]);
+  const chromeIdOf = (name) => chromeGroups.find((c) => c.title === name)?.id ?? null;
+  const grouped = new Set();
+  const pending = [];
+  const blocks = state.groups.map((g) => {
+    const list = g.tabs.map((id) => byId.get(id)).filter(Boolean);
+    list.forEach((t) => grouped.add(t.id));
+    const chromeId = chromeIdOf(g.name);
+    if (outside(list, chromeId).length) pending.push({ name: g.name, tabs: list });
+    return list.length || g.preset ? groupBlock(g, list, {}, [], chromeId) : null;
+  }).filter(Boolean);
+  groupAllList = pending;
+  $("groupAll").hidden = !pending.length;
+  $("groupAll").title = `사이드바 묶음 ${pending.length}개를 Chrome 탭 그룹으로 만듭니다`;
+  // 물어볼 탭을 위로 올린다
+  const loose = tabs.filter((t) => !grouped.has(t.id)).sort((a, b) => !!state.maybe[b.id] - !!state.maybe[a.id]);
+  const asking = loose.filter((t) => state.maybe[t.id]).length;
   const key = document.activeElement?.dataset?.key;
-  $("tabList").replaceChildren(
-    ...groups.sort((a, b) => (a.tabs[0]?.index ?? 0) - (b.tabs[0]?.index ?? 0)).map((g) => groupSection(g.id, g.title || "이름 없는 그룹", TAB_COLORS[g.color], g.tabs)),
-    ...(loose.length ? [groupSection("loose", "묶지 않은 탭", null, loose)] : []));
+  $("tabList").replaceChildren(...(loose.length ? [groupBlock(null, loose, state.maybe, state.groups)] : []), ...blocks,
+    ...(tabs.length ? [] : [el("p", { className: "note", textContent: "열린 웹 페이지가 없습니다." })]));
   if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-  $("tabNote").textContent = nanoState === "available" ? "" : "내장 AI를 쓸 수 없어 자동 정리는 쉽니다. '지금 정리'는 주제별 규칙으로 묶습니다.";
+  $("tabCount").textContent = asking ? `골라 줄 탭 ${asking}개` : `열린 탭 ${tabs.length}개 · 묶음 ${blocks.length}개`;
+  $("tabNote").textContent = autoState === "busy" ? "탭을 살펴보는 중입니다."
+    : autoState instanceof Error ? `탭을 묶지 못했습니다. (${autoState.message})`
+    : settings?.autoGroup === false ? "자동 묶기가 꺼져 있습니다. 지금 묶기를 누르면 정리합니다."
+    : nanoState !== "available" ? "내장 AI를 쓸 수 없어 주제별 규칙으로 묶습니다." : "";
+  $("groupNow").textContent = settings?.autoGroup === false ? "지금 묶기" : "다시 묶기";
+  $("groupNow").title = settings?.autoGroup === false ? "열린 탭을 지금 묶습니다" : "직접 옮긴 기록까지 지우고 처음부터 다시 묶습니다";
   $("tabNote").hidden = !$("tabNote").textContent;
 }
-for (const e of [chrome.tabs.onCreated, chrome.tabs.onUpdated, chrome.tabs.onRemoved, chrome.tabs.onMoved, chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached, chrome.tabGroups.onCreated, chrome.tabGroups.onUpdated, chrome.tabGroups.onRemoved]) e.addListener(renderTabsSoon);
 
-$("autoGroup").onchange = guard(() => store.saveSettings({ autoGroup: $("autoGroup").checked }));
-$("groupNow").onclick = guard(async () => {
-  $("groupNow").disabled = true;
-  $("groupNow").textContent = "묶는 중";
-  try {
-    const moved = await organizeTabs(windowId);
-    await renderTabs();
-    if (moved.length) toast(`탭 ${moved.length}개를 묶었습니다.`, "되돌리기", guard(() => chrome.tabs.ungroup(moved)));
-    else toast("새로 묶을 탭이 없습니다.");
-  } finally {
-    $("groupNow").disabled = false;
-    $("groupNow").textContent = "지금 정리";
-  }
+// 탭이 바뀌고 잠깐 조용해지면 묶는다. 실제 탭은 움직이지 않으니 물어보지 않고 바로 한다.
+// 자동 묶기를 끄면 사용자가 버튼을 누를 때(now)만 묶는다.
+let autoTimer;
+function autoSoon(options = {}) {
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(async () => {
+    const { now, ...rest } = options;
+    options = rest;
+    if (!now && !options.fresh && !(settings ?? await store.loadSettings()).autoGroup) return;
+    try {
+      await organizeTabs(windowId, { ...options, onBusy: () => { autoState = "busy"; renderTabsSoon(); } });
+      autoState = "done";
+    } catch (e) { console.warn("탭 묶기 실패", e); autoState = e; }
+    renderTabsSoon();
+  }, options.fresh ? 0 : 1500);
+}
+for (const e of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onMoved, chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached]) e.addListener(renderTabsSoon);
+chrome.tabs.onUpdated.addListener((_, change, tab) => {
+  if (tab.windowId !== windowId) return;
+  renderTabsSoon();
+  if (change.status === "complete" || change.url) autoSoon();
 });
+chrome.tabs.onRemoved.addListener(() => autoSoon());
+chrome.storage.onChanged.addListener((change, area) => { if (area === "session" && change[`groups${windowId}`]) renderTabsSoon(); });
+
+let groupAllList = [];
+$("groupNow").onclick = () => autoSoon(settings?.autoGroup === false ? { now: true } : { fresh: true });
+$("groupAll").onclick = guard(() => groupInChrome(groupAllList));
+for (const e of [chrome.tabGroups.onCreated, chrome.tabGroups.onUpdated, chrome.tabGroups.onRemoved]) e.addListener(renderTabsSoon);
+$("newGroup").onclick = () => openGroup(null);
+$("groupClose").onclick = () => $("groupDialog").close();
+$("groupDelete").onclick = guard(async () => {
+  await removeGroup(windowId, editingGroup.id);
+  $("groupDialog").close();
+  toast("묶음을 지웠습니다. 안에 있던 탭은 묶지 않은 탭에 있습니다.");
+});
+$("groupForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const saved = await saveGroup(windowId, editingGroup?.id ?? null, { name: $("groupName").value, desc: $("groupDesc").value, keep: $("groupKeep").checked });
+    if (editingGroup && saved?.name) await renameChromeGroup(windowId, editingGroup.name, saved.name);
+    $("groupDialog").close();
+    autoSoon(); // 새 묶음이나 바뀐 설명에 맞는 탭을 찾는다
+  } catch (error) { $("groupError").textContent = error.message; }
+};
 
 function showView(view) {
   for (const b of document.querySelectorAll("[data-view]")) {
@@ -504,9 +627,10 @@ function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
   const form = $("settingsForm").elements;
   for (const name of ["theme", "openIn", "sort"]) form[name].value = settings[name];
+  form.autoGroup.checked = settings.autoGroup;
+  renderTabsSoon();
   form.autoCreate.checked = settings.autoCreate;
   form.readPage.checked = settings.readPage;
-  $("autoGroup").checked = settings.autoGroup;
   if (document.activeElement !== form.privateHosts) form.privateHosts.value = settings.privateHosts;
   $("privateRow").hidden = !settings.readPage;
   const on = !!settings.geminiKey;
@@ -555,7 +679,8 @@ $("geminiForm").onsubmit = async (e) => {
 $("settingsForm").onchange = guard(async (e) => {
   const form = $("settingsForm").elements;
   if (e.target === form.readPage) return setReadPage(form.readPage.checked);
-  await store.saveSettings({ theme: form.theme.value, openIn: form.openIn.value, sort: form.sort.value, autoCreate: form.autoCreate.checked, privateHosts: form.privateHosts.value });
+  if (e.target === form.autoGroup && form.autoGroup.checked) autoSoon();
+  await store.saveSettings({ autoGroup: form.autoGroup.checked, theme: form.theme.value, openIn: form.openIn.value, sort: form.sort.value, autoCreate: form.autoCreate.checked, privateHosts: form.privateHosts.value });
 });
 $("settingsForm").onsubmit = (e) => e.preventDefault();
 
@@ -639,5 +764,6 @@ await refresh();
 await connect();
 nanoState = await aiState();
 await renderTabs();
+autoSoon();
 await refreshAI();
 await classifyAll();

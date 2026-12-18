@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "링크 정리함",
-  "version": "1.2.0",
-  "description": "열린 탭은 AI가 그룹으로 묶고, 북마크는 미리 보고 정리하는 사이드바",
+  "version": "1.4.0",
+  "description": "열린 탭은 AI가 목적별로 묶어 보여주고 원하는 묶음만 탭 그룹으로, 북마크는 미리 보고 정리하는 사이드바",
   "minimum_chrome_version": "138",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_title": "링크 정리함 열기" },

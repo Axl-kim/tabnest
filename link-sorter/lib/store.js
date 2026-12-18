@@ -10,7 +10,7 @@ export async function load() {
 }
 
 const PRIVATE_HOSTS = ["mail.google.com", "docs.google.com", "drive.google.com", "mail.naver.com", "mail.daum.net", "mail.kakao.com", "outlook.com", "outlook.live.com", "outlook.office.com", "sharepoint.com", "notion.so", "slack.com", "atlassian.net", "web.whatsapp.com"];
-const DEFAULTS = { theme: "system", openIn: "new", sort: "name", autoCreate: true, readPage: false, readHint: true, autoGroup: true, privateHosts: PRIVATE_HOSTS.join("\n"), geminiKey: "" };
+const DEFAULTS = { autoGroup: true, theme: "system", openIn: "new", sort: "name", autoCreate: true, readPage: false, readHint: true, privateHosts: PRIVATE_HOSTS.join("\n"), geminiKey: "" };
 
 export async function loadSettings() {
   return { ...DEFAULTS, ...(await chrome.storage.local.get("settings")).settings };
